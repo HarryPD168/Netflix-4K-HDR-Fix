@@ -5,13 +5,15 @@
  * Headless Node.js `vm` Functional, Security & Hot-Path Performance Harness
  * =========================================================================
  * Executes deterministic, zero-network, virtual-clock behavioral & performance gates for:
- *   - Gate 9 : `Netflix_Win10_4K_HDR_Fix.user.js` (`v3.0.1`)
+ *   - Gate  9: `Netflix_Win10_4K_HDR_Fix.user.js` (`v3.0.2`)
  *   - Gate 10: `Streaming_HDR_Assistant.user.js` (`v1.0.1`)
+ *   - Gate 12: Slow-CDN >3.5s 4K UHD Startup Chaos & Preroll-Stage Orphan Eviction Gate (`D7353-5101` Guard)
  *
  * Usage:
  *   node tests/js_harness_runner.js --gate=all [--json]
  *   node tests/js_harness_runner.js --gate=9 [--json]
  *   node tests/js_harness_runner.js --gate=10 [--json]
+ *   node tests/js_harness_runner.js --gate=12 [--json]
  */
 
 const assert = require("assert");
@@ -232,7 +234,6 @@ class MockNode {
             this.children.splice(idx, 1);
             child.parentNode = null;
             child.parentElement = null;
-            child.removed = true;
             if (this.ownerDocument) {
                 this.ownerDocument._notifyMutation(this, [], [child]);
             }
@@ -243,8 +244,6 @@ class MockNode {
     remove() {
         if (this.parentNode) {
             this.parentNode.removeChild(this);
-        } else {
-            this.removed = true;
         }
     }
 
@@ -607,6 +606,12 @@ function createBrowserSandbox(options) {
     const timers = new Map();
 
     const doc = new MockDocument();
+    class SandboxVideoElement extends MockVideoElement {}
+    doc.createElement = function (tagName) {
+        const up = String(tagName || "DIV").toUpperCase();
+        if (up === "VIDEO") return new SandboxVideoElement(this);
+        return new MockElement(up, this);
+    };
     if (opts.readyState) doc.readyState = opts.readyState;
 
     let currentUrl = new URL(opts.initialUrl || "https://www.netflix.com/watch/81000001");
@@ -1011,10 +1016,139 @@ function createBrowserSandbox(options) {
     const localStorage = createMemoryStorage(opts.initialLocalStorage);
     const sessionStorage = createMemoryStorage(opts.initialSessionStorage);
 
+    let nextBlobSeq = 1;
+    class SandboxURL extends URL {
+        static createObjectURL(_obj) {
+            return `blob:${currentUrl.origin}/ms-${nextBlobSeq++}`;
+        }
+        static revokeObjectURL(_u) {}
+    }
+
+    class MockSourceBuffer {
+        constructor(mimeType) {
+            this.mimeType = mimeType;
+            this._updating = false;
+            this._appendedChunks = [];
+            this._listeners = new Map();
+            this.buffered = {
+                length: 0,
+                start: () => 0,
+                end: () => (this._appendedChunks.length > 0 ? 12.012 : 0),
+            };
+        }
+        get updating() {
+            return Boolean(this._updating);
+        }
+        changeType(newMime) {
+            this.mimeType = newMime;
+        }
+        addEventListener(type, fn, lopts) {
+            if (typeof fn !== "function") return;
+            const list = this._listeners.get(type) || [];
+            list.push({ fn, once: Boolean(lopts && lopts.once) });
+            this._listeners.set(type, list);
+        }
+        removeEventListener(type, fn) {
+            const list = this._listeners.get(type);
+            if (!list) return;
+            this._listeners.set(
+                type,
+                list.filter((x) => x.fn !== fn)
+            );
+        }
+        dispatchEvent(ev) {
+            const event = ev || { type: "unknown" };
+            let immediateStopped = false;
+            event.stopImmediatePropagation = () => {
+                immediateStopped = true;
+            };
+            if (typeof event.stopPropagation !== "function") event.stopPropagation = () => {};
+            if (typeof event.preventDefault !== "function") event.preventDefault = () => {};
+            const list = (this._listeners.get(event.type) || []).slice();
+            for (let i = 0; i < list.length; i++) {
+                const item = list[i];
+                if (item.once) this.removeEventListener(event.type, item.fn);
+                item.fn.call(this, event);
+                if (immediateStopped) break;
+            }
+            return true;
+        }
+        appendBuffer(data) {
+            this._updating = true;
+            const copy =
+                data instanceof Uint8Array
+                    ? data.slice()
+                    : data instanceof ArrayBuffer
+                      ? new Uint8Array(data).slice()
+                      : new Uint8Array(0);
+            this._appendedChunks.push(copy);
+            this.buffered = {
+                length: 1,
+                start: () => 0,
+                end: () => 12.012,
+            };
+            this.dispatchEvent({ type: "updatestart", target: this });
+            queueMicrotask(() => {
+                this._updating = false;
+                this.dispatchEvent({ type: "update", target: this });
+                this.dispatchEvent({ type: "updateend", target: this });
+            });
+        }
+    }
+
+    class MockMediaSource {
+        constructor() {
+            this.readyState = "open";
+            this.sourceBuffers = [];
+            this._listeners = new Map();
+        }
+        static isTypeSupported(mime) {
+            return /hev1|hvc1|vp09|av01|avc1|mp4a|ec-3/i.test(String(mime || ""));
+        }
+        addSourceBuffer(mimeType) {
+            const sb = new MockSourceBuffer(mimeType);
+            this.sourceBuffers.push(sb);
+            return sb;
+        }
+        endOfStream() {
+            this.readyState = "ended";
+        }
+        addEventListener(type, fn) {
+            const list = this._listeners.get(type) || [];
+            list.push(fn);
+            this._listeners.set(type, list);
+        }
+        removeEventListener() {}
+    }
+
+    let nextKeySessionSeq = 1;
+    class MockMediaKeySession {
+        constructor() {
+            this.sessionId = `ks_${nextKeySessionSeq++}`;
+            this._listeners = new Map();
+        }
+        addEventListener(type, fn) {
+            const list = this._listeners.get(type) || [];
+            list.push(fn);
+            this._listeners.set(type, list);
+        }
+        removeEventListener() {}
+        generateRequest(_initDataType, _initData) {
+            return Promise.resolve();
+        }
+        update(_response) {
+            return Promise.resolve();
+        }
+        close() {
+            return Promise.resolve();
+        }
+    }
+
     const win = {
         Object,
         Array,
         ArrayBuffer,
+        DataView,
         Uint8Array,
         Promise,
         JSON: {
@@ -1024,18 +1158,21 @@ function createBrowserSandbox(options) {
         Date: MockDate,
         Error,
         TypeError,
-        URL,
+        URL: SandboxURL,
         URLSearchParams,
         AbortController,
         queueMicrotask,
         Node: MockNode,
         Element: MockElement,
         HTMLElement: MockElement,
-        HTMLMediaElement: MockVideoElement,
-        HTMLVideoElement: MockVideoElement,
+        HTMLMediaElement: SandboxVideoElement,
+        HTMLVideoElement: SandboxVideoElement,
         MutationObserver: MockMutationObserver,
         ResizeObserver: MockResizeObserver,
         XMLHttpRequest: MockXMLHttpRequest,
+        SourceBuffer: MockSourceBuffer,
+        MediaSource: MockMediaSource,
+        MediaKeySession: MockMediaKeySession,
         Event: class MockEvent {
             constructor(type, einit) {
                 this.type = type;
@@ -1043,11 +1180,6 @@ function createBrowserSandbox(options) {
             }
         },
         Response: class MockResponse {},
-        MediaSource: {
-            isTypeSupported(mime) {
-                return /hev1|hvc1|vp09|av01|avc1|mp4a|ec-3/i.test(String(mime || ""));
-            },
-        },
         MSMediaKeys: {
             isTypeSupportedWithFeatures() {
                 return "probably";
@@ -1067,7 +1199,11 @@ function createBrowserSandbox(options) {
                         return (configs && configs[0]) || {};
                     },
                     createMediaKeys() {
-                        return Promise.resolve({ createSession: () => ({ addEventListener() {} }) });
+                        return Promise.resolve({
+                            createSession() {
+                                return new MockMediaKeySession();
+                            },
+                        });
                     },
                 });
             },
@@ -1264,7 +1400,7 @@ async function runGate9NetflixUserscript() {
     compiled.runInContext(env.context);
     await env.flushMicrotasks();
 
-    assert.strictEqual(env.win.__NF4K_SL3000_ACTIVE__, "v3.0.1", "Expected __NF4K_SL3000_ACTIVE__ == v3.0.1");
+    assert.strictEqual(env.win.__NF4K_SL3000_ACTIVE__, "v3.0.2", "Expected __NF4K_SL3000_ACTIVE__ == v3.0.2");
     assert.strictEqual(env.localStorage.getItem("nf4k_range_pref"), "force_sdr", "Legacy localStorage range_pref not migrated");
     assert.strictEqual(env.localStorage.getItem(legacyPrefKey), null, "Legacy localStorage key must be deleted after migration");
     assert.ok(
@@ -1768,6 +1904,227 @@ async function runGate10StreamingAssistant() {
 }
 
 // ---------------------------------------------------------------------------
+// Gate 12 — Slow-CDN >3.5s 4K Startup Chaos & Preroll-Stage Orphan Eviction (`D7353-5101` Guard)
+// ---------------------------------------------------------------------------
+function packMp4Box(fourcc, payloadBytes) {
+    const body = payloadBytes instanceof Uint8Array ? payloadBytes : new Uint8Array(payloadBytes || []);
+    const total = 8 + body.length;
+    const out = new Uint8Array(total);
+    const dv = new DataView(out.buffer);
+    dv.setUint32(0, total, false);
+    for (let i = 0; i < 4; i++) out[4 + i] = fourcc.charCodeAt(i) & 0xff;
+    out.set(body, 8);
+    return out;
+}
+
+function concatUint8Arrays(chunks) {
+    const total = chunks.reduce((acc, c) => acc + c.length, 0);
+    const out = new Uint8Array(total);
+    let pos = 0;
+    for (const c of chunks) {
+        out.set(c, pos);
+        pos += c.length;
+    }
+    return out;
+}
+
+function buildEncrypted4kHevcInitAndMoofSegments() {
+    const ftyp = packMp4Box("ftyp", [0x69, 0x73, 0x6f, 0x36, 0, 0, 0, 1]);
+    const hvcc = packMp4Box("hvcC", new Uint8Array(24));
+    const sinf = packMp4Box("sinf", packMp4Box("frma", [0x68, 0x65, 0x76, 0x31]));
+    const colr = packMp4Box("colr", [0x6e, 0x63, 0x6c, 0x78, 0x00, 0x09, 0x00, 0x10, 0x00, 0x09, 0x80]);
+
+    // VisualSampleEntry: 78-byte header where width/height big-endian uint16 sit at body+24 / body+26 (boxStart+32 / +34)
+    const encvHeader = new Uint8Array(78);
+    const dvEncv = new DataView(encvHeader.buffer);
+    dvEncv.setUint16(24, 3840, false);
+    dvEncv.setUint16(26, 2160, false);
+    const encv = packMp4Box("encv", concatUint8Arrays([encvHeader, hvcc, sinf, colr]));
+
+    const stsdHeader = new Uint8Array([0, 0, 0, 0, 0, 0, 0, 1]);
+    const stsd = packMp4Box("stsd", concatUint8Arrays([stsdHeader, encv]));
+    const stbl = packMp4Box("stbl", stsd);
+    const minf = packMp4Box("minf", stbl);
+    const mdia = packMp4Box("mdia", minf);
+    const trak = packMp4Box("trak", mdia);
+    const moov = packMp4Box("moov", trak);
+
+    const initSegment = concatUint8Arrays([ftyp, moov]);
+    const moofSegment = concatUint8Arrays([
+        packMp4Box("moof", packMp4Box("mfhd", new Uint8Array([0, 0, 0, 0, 0, 0, 0, 1]))),
+        packMp4Box("mdat", new Uint8Array(64)),
+    ]);
+    return { initSegment, moofSegment };
+}
+
+async function runGate12SlowCdn4kStartupChaos() {
+    const t0 = performance.now();
+    const code = fs.readFileSync(NETFLIX_USERSCRIPT_PATH, "utf8");
+    const compiled = new vm.Script(code, { filename: "Netflix_Win10_4K_HDR_Fix.user.js" });
+
+    const env = createBrowserSandbox({
+        initialUrl: "https://www.netflix.com/watch/81573741",
+        initialHdrEnabled: true,
+    });
+
+    // Mount Akira `[data-uia="video-canvas"]` container in document.body (initially empty until Frame 0 decodes!)
+    const playerView = env.doc.createElement("div");
+    playerView.className = "watch-video--player-view";
+    const videoCanvas = env.doc.createElement("div");
+    videoCanvas.setAttribute("data-uia", "video-canvas");
+    playerView.appendChild(videoCanvas);
+    env.doc.body.appendChild(playerView);
+
+    compiled.runInContext(env.context);
+    env.dispatchWindowEvent("DOMContentLoaded");
+    await env.flushMicrotasks();
+
+    // 1. Negotiate PlayReady SL3000 (`activeKeySystem === "SL3000"`)
+    const access = await env.win.navigator.requestMediaKeySystemAccess(
+        "com.microsoft.playready.recommendation.3000",
+        [{ videoCapabilities: [{ contentType: 'video/mp4; codecs="hev1.1.6.L150.90"' }] }]
+    );
+    const mk = await access.createMediaKeys();
+    const keySession = mk.createSession();
+    await keySession.generateRequest("cenc", new Uint8Array([0, 1, 2, 3]));
+
+    // 2. T = 0 ms: Create Cadmium's detached 3-level hierarchy (`SegmentManager.rootElement -> Playback.rootElement -> <video>`)
+    const topRoot = env.doc.createElement("div");
+    topRoot.className = "nf-player-container";
+    const playbackRoot = env.doc.createElement("div");
+    const videoEl = env.doc.createElement("video");
+    videoEl.videoWidth = 3840;
+    videoEl.videoHeight = 2160;
+    videoEl.readyState = 1;
+    videoEl.paused = true;
+    playbackRoot.appendChild(videoEl);
+    topRoot.appendChild(playbackRoot);
+
+    assert.strictEqual(videoEl.isConnected, false, "Pre-stage Cadmium <video> starts detached from document");
+
+    const ms = new env.win.MediaSource();
+    const blobUrl = env.win.URL.createObjectURL(ms);
+    videoEl.src = blobUrl;
+    await videoEl.setMediaKeys(mk);
+    await env.flushMicrotasks();
+
+    // setMediaKeys(mk) must immediately stage `topRoot` inside `#nf4k-sl3000-preroll-stage`
+    const prerollStage = env.doc.getElementById("nf4k-sl3000-preroll-stage");
+    assert.ok(prerollStage && prerollStage.isConnected, "Expected #nf4k-sl3000-preroll-stage to be mounted at T=0ms");
+    assert.strictEqual(topRoot.parentElement, prerollStage, "Expected topRoot staged inside #nf4k-sl3000-preroll-stage");
+    assert.strictEqual(videoEl.isConnected, true, "videoElementInDom must be true at T=0ms");
+
+    const { initSegment, moofSegment } = buildEncrypted4kHevcInitAndMoofSegments();
+    const videoSb = ms.addSourceBuffer('video/mp4; codecs="hev1.1.6.L150.90"');
+    videoSb.appendBuffer(initSegment);
+    await env.flushMicrotasks();
+
+    // 3. Advance virtual clock to T = 3600 ms (past the old v3.0.1 3500 ms unconditional eviction bug!)
+    // Simulate slow CDN bookmark seek to 1409.4s where first 6 MB 4K HEVC GOP is still downloading
+    await env.advanceTimeAsync(3600);
+    const connectedAt3600 = videoEl.isConnected;
+    assert.strictEqual(
+        connectedAt3600,
+        true,
+        "D7353-5101 REGRESSION: topRoot was prematurely evicted at 3.5s while 4K GOP startup was still buffering!"
+    );
+    assert.strictEqual(topRoot.parentElement, prerollStage, "topRoot must remain inside prerollStageEl at T=3600ms");
+
+    // 4. Advance past first 5000 ms orphan sweep to T = 5850 ms, then deliver slow-CDN first `moof` + SL3000 license
+    await env.advanceTimeAsync(2250);
+    assert.strictEqual(videoEl.isConnected, true, "topRoot must survive 5000 ms orphan sweep during active startup");
+
+    // Verify Belt-and-Suspenders Re-Stage Hook: if `topRoot` were accidentally detached right before `waiting`/`canplay`,
+    // the pre-Frame-0 event hook must immediately re-stage `topRoot` back into `#nf4k-sl3000-preroll-stage`!
+    prerollStage.removeChild(topRoot);
+    assert.strictEqual(videoEl.isConnected, false);
+    videoEl.dispatchEvent({ type: "waiting", bubbles: false });
+    await env.flushMicrotasks();
+    const restagedOnWaiting = videoEl.isConnected;
+    assert.strictEqual(restagedOnWaiting, true, "Belt-and-suspenders `waiting` listener must re-stage detached startup <video>");
+
+    // Deliver encrypted 4K `moof` chunk + commit license at T = 5850 ms -> triggers `runDcompOutputRectGate` (480ms + 8 rAF)
+    videoSb.appendBuffer(moofSegment);
+    await keySession.update(new Uint8Array([9, 9, 9, 9]));
+    await env.flushMicrotasks();
+    assert.strictEqual(videoSb._appendedChunks.length, 1, "Encrypted moof must be held by DComp OutputRect Gate initially");
+
+    // Advance +650 ms -> T = 6500 ms (`GATE:MOOF` flushes held `moof` into SourceBuffer for Frame 0 decode!)
+    await env.advanceTimeAsync(650);
+    const connectedAt6500 = videoEl.isConnected;
+    assert.strictEqual(connectedAt6500, true, "videoElementInDom MUST be true at T=6500ms when GATE:MOOF flushes Frame 0!");
+    assert.strictEqual(videoSb._appendedChunks.length, 2, "Expected held moof chunk flushed by T=6500ms (GATE:MOOF)");
+    const diagPill = env.doc.getElementById("nf4k-sl3000-diag-pill");
+    const fullHudLogs = (diagPill && diagPill.dataset && diagPill.dataset.fullText) || (diagPill && diagPill.textContent) || "";
+    assert.ok(fullHudLogs.includes("GATE:MOOF"), `Expected GATE:MOOF in HUD diagnostic logs, got: ${fullHudLogs}`);
+
+    // 5. Advance +700 ms -> T = 7200 ms: Frame 0 decoded -> Akira mounts `topRoot` into `[data-uia="video-canvas"]`
+    await env.advanceTimeAsync(700);
+    videoCanvas.appendChild(topRoot);
+    videoEl.paused = false;
+    videoEl.dispatchEvent({ type: "playing", bubbles: true });
+    await env.flushMicrotasks();
+
+    const connectedAt7200 = videoEl.isConnected;
+    assert.strictEqual(connectedAt7200, true, "videoElementInDom MUST stay true at T=7200ms after Akira video-canvas adoption");
+    assert.strictEqual(topRoot.parentElement, videoCanvas, "topRoot must now live inside Akira [data-uia='video-canvas']");
+
+    // 6. Subtest 12B: Ultra-slow 12,000 ms CDN buffering before Frame 0 + 5,000 ms Orphan Sweep on Closed/Errored MediaSource
+    videoEl.pause();
+    topRoot.remove();
+    env.win.history.pushState({}, "", "/watch/81573742");
+    await env.flushMicrotasks();
+
+    const topRootSlow = env.doc.createElement("div");
+    const playbackRootSlow = env.doc.createElement("div");
+    const videoSlow = env.doc.createElement("video");
+    videoSlow.videoWidth = 3840;
+    videoSlow.videoHeight = 2160;
+    videoSlow.readyState = 1;
+    playbackRootSlow.appendChild(videoSlow);
+    topRootSlow.appendChild(playbackRootSlow);
+
+    const msSlow = new env.win.MediaSource();
+    videoSlow.src = env.win.URL.createObjectURL(msSlow);
+    await videoSlow.setMediaKeys(mk);
+    await env.flushMicrotasks();
+
+    assert.strictEqual(videoSlow.isConnected, true, "Slow-CDN startup videoSlow must be staged at T_slow=0ms");
+    await env.advanceTimeAsync(3600);
+    assert.strictEqual(videoSlow.isConnected, true, "Slow-CDN videoSlow must stay staged at T_slow=3600ms");
+    await env.advanceTimeAsync(2900); // T_slow = 6500 ms
+    assert.strictEqual(videoSlow.isConnected, true, "Slow-CDN videoSlow must stay staged at T_slow=6500ms");
+    await env.advanceTimeAsync(5500); // T_slow = 12000 ms (still < 60000 ms ceiling!)
+    const connectedAt12000 = videoSlow.isConnected;
+    assert.strictEqual(connectedAt12000, true, "Slow-CDN videoSlow must stay staged at T_slow=12000ms before Frame 0");
+
+    // Now simulate genuine MediaSource closure / network error -> MUST be evicted cleanly on the next 5000 ms orphan sweep!
+    msSlow.readyState = "closed";
+    videoSlow.error = { code: 4, message: "MEDIA_ELEMENT_ERROR: Aborted" };
+    await env.advanceTimeAsync(5200);
+    const closedOrphanEvicted = !videoSlow.isConnected && topRootSlow.parentElement === null;
+    assert.strictEqual(
+        closedOrphanEvicted,
+        true,
+        "Closed/errored MediaSource topRoot MUST be evicted cleanly on the 5000 ms orphan sweep!"
+    );
+
+    return {
+        gate: 12,
+        ok: true,
+        script: "Netflix_Win10_4K_HDR_Fix.user.js",
+        version: env.win.__NF4K_SL3000_ACTIVE__,
+        connected_at_3600ms: connectedAt3600,
+        connected_at_6500ms_gate_moof: connectedAt6500,
+        connected_at_7200ms_akira_adopt: connectedAt7200,
+        connected_at_12000ms_slow_cdn: connectedAt12000,
+        restaged_on_waiting_hook: restagedOnWaiting,
+        closed_ms_orphan_evicted_5s: closedOrphanEvicted,
+        total_ms: Number((performance.now() - t0).toFixed(2)),
+    };
+}
+
+// ---------------------------------------------------------------------------
 // CLI Entrypoint
 // ---------------------------------------------------------------------------
 async function main() {
@@ -1784,6 +2141,9 @@ async function main() {
     }
     if (gateArg === "all" || gateArg === "10" || gateArg === "assistant") {
         report.results.gate10 = await runGate10StreamingAssistant();
+    }
+    if (gateArg === "all" || gateArg === "12" || gateArg === "chaos") {
+        report.results.gate12 = await runGate12SlowCdn4kStartupChaos();
     }
 
     if (asJson) {

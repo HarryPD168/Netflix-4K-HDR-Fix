@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Netflix & Cross-Platform Streaming 4K HDR Suite — 11-Gate Automated Verification & Benchmark Suite v4.0
+Netflix & Cross-Platform Streaming 4K HDR Suite — 12-Gate Automated Verification & Benchmark Suite v4.0
 =======================================================================================================
 Comprehensive, deterministic, fast (< 6s), zero-monitor-flicker quality, security, stress, resource-leak,
 and performance verification suite covering:
@@ -24,6 +24,7 @@ and performance verification suite covering:
   Gate 10. Headless Node.js `vm` Functional & Performance Gate for `Streaming_HDR_Assistant.user.js`
            (`2,000` non-API segment `fetch < 25 ms`, `0` response clones)
   Gate 11. Portable Signed-Embed Packager End-to-End Gate (`tools/build_portable_release.py --self-test`)
+  Gate 12. Slow-CDN >3.5s 4K UHD Startup Chaos & Preroll-Stage Orphan Eviction Gate (`D7353-5101` Guard)
 """
 
 import sys
@@ -70,7 +71,7 @@ import netflix_win10_dcomp_companion as companion
 import netflix_4k_ctl as ctl
 import toggle_virtual_displays as vdisp
 
-TOTAL_GATES = 11
+TOTAL_GATES = 12
 
 IGNORED_REL_NAMES = frozenset(
     {
@@ -1261,12 +1262,34 @@ def gate_11_portable_packager_end_to_end() -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Gate 12 — Slow-CDN >3.5s 4K UHD Startup Chaos & Preroll-Stage Orphan Eviction (`D7353-5101` Guard)
+# ---------------------------------------------------------------------------
+def gate_12_slow_cdn_4k_startup_chaos() -> dict:
+    t0 = time.perf_counter()
+    print(f"[Gate 12/{TOTAL_GATES}] Running Slow-CDN >3.5s 4K Startup Chaos & Preroll-Stage Orphan Eviction Gate...")
+    res = _run_node_js_harness(12)
+    assert res["version"] == "v3.0.2", f"Expected Netflix userscript v3.0.2, got {res.get('version')}"
+    assert res["connected_at_3600ms"] is True
+    assert res["connected_at_6500ms_gate_moof"] is True
+    assert res["connected_at_7200ms_akira_adopt"] is True
+    assert res["connected_at_12000ms_slow_cdn"] is True
+    assert res["restaged_on_waiting_hook"] is True
+    assert res["closed_ms_orphan_evicted_5s"] is True
+    dt_ms = (time.perf_counter() - t0) * 1000.0
+    print(
+        f"  [PASS] videoElementInDom===True at 3.6s / 6.5s (GATE:MOOF) / 7.2s (Akira adopt) / 12.0s + "
+        f"waiting re-stage + 5s closed-MS orphan eviction OK ({dt_ms:.0f} ms)."
+    )
+    return {**res, "gate_wall_ms": round(dt_ms, 2)}
+
+
+# ---------------------------------------------------------------------------
 # Suite Runner
 # ---------------------------------------------------------------------------
 def main() -> int:
     t0 = time.perf_counter()
     print("==============================================================================")
-    print("  Netflix & Streaming 4K HDR Suite v4.0 — 11-Gate Quality, Security & Perf Suite")
+    print("  Netflix & Streaming 4K HDR Suite v4.0 — 12-Gate Quality, Security & Perf Suite")
     print("==============================================================================")
     files = iter_tracked_project_files()
 
@@ -1282,6 +1305,7 @@ def main() -> int:
         "gate_09": gate_09_netflix_userscript_vm_and_bench(),
         "gate_10": gate_10_streaming_assistant_vm_and_bench(),
         "gate_11": gate_11_portable_packager_end_to_end(),
+        "gate_12": gate_12_slow_cdn_4k_startup_chaos(),
     }
 
     # Final post-suite zero-__pycache__ assertion

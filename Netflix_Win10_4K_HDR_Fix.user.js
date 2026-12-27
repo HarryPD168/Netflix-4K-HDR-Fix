@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Netflix Windows 10 PlayReady 4K HDR Fix
 // @namespace    https://github.com/HarryPD168/Netflix-4K-HDR-Fix
-// @version      3.0.1
+// @version      3.0.2
 // @description  Root-cause verified PlayReady SL3000 4K UHD HEVC Main10 + HDR10 + Dolby Atmos 768k / 5.1 HQ fix for Windows 10 + Microsoft Edge (Zero-GPU-Crash HDR/SDR Switch + Auto-Restore SDR Lease + 1-Click PWA GPU Recovery + Multi-Episode Singleton SL3000 Reuse + O(1) Zero-Reflow DOM + Companion Watchdog + Rational-DPR 4px Lattice)
 // @updateURL    http://127.0.0.1:18924/userscripts/Netflix_Win10_4K_HDR_Fix.user.js
 // @downloadURL  http://127.0.0.1:18924/userscripts/Netflix_Win10_4K_HDR_Fix.user.js
@@ -16,9 +16,9 @@
     "use strict";
     const win = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
     if (win.__NF4K_SL3000_ACTIVE__) return;
-    win.__NF4K_SL3000_ACTIVE__ = "v3.0.1";
+    win.__NF4K_SL3000_ACTIVE__ = "v3.0.2";
 
-    const VERSION = "v3.0.1";
+    const VERSION = "v3.0.2";
     const MAX_LOG_ENTRIES = 64;
     const origJsonParse = win.JSON && typeof win.JSON.parse === "function" ? win.JSON.parse.bind(win.JSON) : JSON.parse;
     const origJsonStringify =
@@ -3318,6 +3318,12 @@
             if (typeof win.MutationObserver === "function") {
                 try {
                     prerollStageObserver = new win.MutationObserver(() => {
+                        for (const v of activeVideoEls) {
+                            const stagedRoot = v && v.__nf4kStagedTopRoot;
+                            if (stagedRoot && stagedRoot.parentElement !== stage) {
+                                clearStagedNodeExpireTimer(stagedRoot);
+                            }
+                        }
                         removePrerollStageIfEmpty(false);
                         for (const v of activeVideoEls) {
                             if (!v.__nf4kOutputRectSettled && isElementConnected(v)) {
@@ -3337,22 +3343,62 @@
         if (topRoot.parentElement !== prerollStageEl) {
             prerollStageEl.appendChild(topRoot);
             videoEl.__nf4kStagedTopRoot = topRoot;
+            topRoot.__nf4kStagedAtMs = nowMs();
             clearStagedNodeExpireTimer(topRoot);
-            topRoot.__nf4kStageExpireTimer = win.setTimeout(() => {
+            const pollStagedOrphan = () => {
                 topRoot.__nf4kStageExpireTimer = null;
-                if (prerollStageEl && topRoot.parentElement === prerollStageEl) {
+                if (!prerollStageEl || topRoot.parentElement !== prerollStageEl) {
+                    removePrerollStageIfEmpty(false);
+                    return;
+                }
+                const elapsed = Math.max(0, nowMs() - (Number(topRoot.__nf4kStagedAtMs) || 0));
+                const msClosed = Boolean(
+                    videoEl.__nf4kMediaSource && videoEl.__nf4kMediaSource.readyState === "closed"
+                );
+                const hasLiveSource = Boolean(
+                    videoEl.src ||
+                        videoEl.srcObject ||
+                        (videoEl.__nf4kMediaSource && videoEl.__nf4kMediaSource.readyState !== "closed")
+                );
+                const shouldEvict = Boolean(
+                    !videoEl ||
+                        videoEl.removed ||
+                        !hasLiveSource ||
+                        videoEl.error ||
+                        videoEl.ended ||
+                        msClosed ||
+                        (!isWatchPage() && elapsed >= 8000) ||
+                        (hasAnotherConnectedVideoPlaying(videoEl) && elapsed >= 15000) ||
+                        elapsed >= 60000
+                );
+                if (shouldEvict) {
                     try {
                         prerollStageEl.removeChild(topRoot);
                         if (topRoot.parentElement === prerollStageEl) topRoot.parentElement = null;
                         if (topRoot.parentNode === prerollStageEl) topRoot.parentNode = null;
                     } catch (_) {}
                     removePrerollStageIfEmpty(false);
+                    return;
                 }
-            }, 3500);
+                topRoot.__nf4kStageExpireTimer = win.setTimeout(pollStagedOrphan, 5000);
+            };
+            topRoot.__nf4kStageExpireTimer = win.setTimeout(pollStagedOrphan, 5000);
         }
         observeVideoParent(videoEl);
         quantizeVideoElementBox(videoEl);
         return true;
+    }
+
+    function ensurePreFirstFrameWatchVideoStaged(videoEl) {
+        if (!videoEl || videoEl.removed || videoEl.error || videoEl.ended) return;
+        if (!isWatchPage() || activeKeySystem !== "SL3000" || videoEl.__nf4kHasPlayed) return;
+        if (!isRealPlaybackVideo(videoEl)) return;
+        if (!isElementConnected(videoEl)) {
+            ensureDetachedVideoStaged(videoEl);
+        }
+        if (isElementConnected(videoEl)) {
+            unhideVideoAncestorsForCompositor(videoEl);
+        }
     }
 
     // §3.2 Connected Ancestor Unhiding (display / visibility / Akira `.faded` opacity:0 / `.watch-video--player-view` z-index):
@@ -3737,6 +3783,13 @@
 
     function linkVideoToBlobSrc(videoEl, srcVal) {
         if (!videoEl || videoEl.tagName !== "VIDEO" || typeof srcVal !== "string") return;
+        if (!srcVal) {
+            if (videoEl.__nf4kMediaSource && videoEl.__nf4kMediaSource.__nf4kVideoEl === videoEl) {
+                videoEl.__nf4kMediaSource.__nf4kVideoEl = null;
+            }
+            videoEl.__nf4kMediaSource = null;
+            return;
+        }
         const ms = blobUrlToMediaSource.get(srcVal);
         if (ms) {
             ms.__nf4kVideoEl = videoEl;
@@ -3996,6 +4049,7 @@
             videoEl.addEventListener("resize", onResize);
 
             const onLoadedMetadata = () => {
+                ensurePreFirstFrameWatchVideoStaged(videoEl);
                 quantizeVideoElementBox(videoEl);
                 notifyVideoAnchorProgress(videoEl);
                 if (videoEl.videoWidth > 0) {
@@ -4004,6 +4058,20 @@
             };
             onLoadedMetadata.__nf4kInternal = true;
             videoEl.addEventListener("loadedmetadata", onLoadedMetadata);
+
+            const onCanPlay = () => {
+                ensurePreFirstFrameWatchVideoStaged(videoEl);
+                quantizeVideoElementBox(videoEl);
+                notifyVideoAnchorProgress(videoEl);
+            };
+            onCanPlay.__nf4kInternal = true;
+            videoEl.addEventListener("canplay", onCanPlay);
+
+            const onWaiting = () => {
+                ensurePreFirstFrameWatchVideoStaged(videoEl);
+            };
+            onWaiting.__nf4kInternal = true;
+            videoEl.addEventListener("waiting", onWaiting);
         }
     }
 
@@ -4231,10 +4299,34 @@
             (ev) => {
                 const t = ev && ev.target;
                 if (t && t.tagName === "VIDEO" && isRealPlaybackVideo(t)) {
+                    ensurePreFirstFrameWatchVideoStaged(t);
                     bindVideoDiagnostics(t);
                     if (t.videoWidth > 0) {
                         updateLiveVideoReadout(t);
                     }
+                }
+            },
+            true
+        );
+
+        win.document.addEventListener(
+            "canplay",
+            (ev) => {
+                const t = ev && ev.target;
+                if (t && t.tagName === "VIDEO" && isRealPlaybackVideo(t)) {
+                    ensurePreFirstFrameWatchVideoStaged(t);
+                    bindVideoDiagnostics(t);
+                }
+            },
+            true
+        );
+
+        win.document.addEventListener(
+            "waiting",
+            (ev) => {
+                const t = ev && ev.target;
+                if (t && t.tagName === "VIDEO" && isRealPlaybackVideo(t)) {
+                    ensurePreFirstFrameWatchVideoStaged(t);
                 }
             },
             true
@@ -6744,6 +6836,7 @@
                         finished = true;
                         win.clearTimeout(failOpenTimer);
 
+                        ensurePreFirstFrameWatchVideoStaged(videoEl);
                         const verified = Boolean(
                             !timedOut &&
                                 !videoEl.error &&
@@ -6768,6 +6861,7 @@
                                 sb.__nf4kOnDrainStepEnd = drainQueue;
                                 return;
                             }
+                            ensurePreFirstFrameWatchVideoStaged(videoEl);
                             const queue = sb.__nf4kHeldVideoChunks;
                             if (!Array.isArray(queue) || queue.length === 0) {
                                 sb.__nf4kBootstrapInFlight = false;
@@ -6807,6 +6901,7 @@
                                 sb.__nf4kBootstrapInFlight = false;
                                 sb.__nf4kGateActive = false;
                                 sb.__nf4kSuppressSbEvents = null;
+                                ensurePreFirstFrameWatchVideoStaged(videoEl);
                                 const ok = Boolean(verified && !appendFailed && !isAborted());
                                 videoEl.__nf4kRectVerified = ok;
                                 if (!videoEl.__nf4kOutputRectSettled && isElementConnected(videoEl)) {
@@ -7046,6 +7141,8 @@
                     tryProactiveAttachMediaKeys(targetVideo, mkRef);
                     if (!targetVideo.__nf4kOutputRectSettled) {
                         ensureVideoUnoccludedInDom(targetVideo);
+                    } else {
+                        ensurePreFirstFrameWatchVideoStaged(targetVideo);
                     }
                 }
             }
