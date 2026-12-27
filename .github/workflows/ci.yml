@@ -1,0 +1,64 @@
+name: CI — 13-Gate Quality, Security & Performance
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  regression-13-gates:
+    name: Windows x64 — 13-Gate Regression, Security & Benchmark Suite
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUTF8: "1"
+    steps:
+      - name: Checkout repository (full commit history for Gate 1 privacy audit)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python 3.12 (x64)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node.js 22 (x64)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run 13-Gate Automated Quality, Security & Performance Suite
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -B tests/run_regression_suite.py
+          if ($LASTEXITCODE -ne 0) {
+            throw "13-Gate regression suite failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Assert clean working tree & zero bytecode clutter
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dirty = git status --porcelain
+          if ($dirty) {
+            Write-Host $dirty
+            throw "Dirty working tree after running tests"
+          }
+          $pyc = Get-ChildItem -Recurse -Force -Include "__pycache__", "*.pyc", "*.pyo" -ErrorAction SilentlyContinue
+          if ($pyc) {
+            throw "Bytecode clutter detected after running tests"
+          }

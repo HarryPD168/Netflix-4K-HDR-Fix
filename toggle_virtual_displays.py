@@ -1142,9 +1142,26 @@ def run_self_test() -> int:
 
     # 4. Live SetupAPI + DXGI topology scan (< 250 ms, 0 subprocesses)
     snap = build_status_snapshot()
-    assert any(d["category"] == "PHYSICAL_PCI_GPU" and d["safety_locked"] for d in snap["devices"]), (
-        "Live workstation must detect at least 1 safety-locked PHYSICAL_PCI_GPU"
-    )
+    live_devs = snap["devices"]
+    pci_present = [
+        d
+        for d in live_devs
+        if str(d.get("instance_id") or "").upper().startswith("PCI\\")
+        or str(d.get("enumerator") or "").upper() == "PCI"
+    ]
+    if len(pci_present) > 0:
+        assert any(
+            d["category"] == "PHYSICAL_PCI_GPU" and d["safety_locked"] is True for d in live_devs
+        ), "Host with PCI\\* display hardware must classify at least 1 safety-locked PHYSICAL_PCI_GPU"
+    else:
+        assert any(
+            d["category"] in ("SYSTEM_FALLBACK_DISPLAY", "VM_PRIMARY_DISPLAY")
+            and d["safety_locked"] is True
+            for d in live_devs
+        ), (
+            f"PCI-less VM host must detect at least 1 safety-locked SYSTEM_FALLBACK_DISPLAY / VM_PRIMARY_DISPLAY "
+            f"(got {[d.get('category') for d in live_devs]})"
+        )
     print(
         f"  [PASS] Classifier safety locks, PCI pnputil block, 0046->0047 hardware_ids fallback, "
         f"and live SetupAPI scan ({snap['discovery_ms']:.1f} ms) PASSED!"

@@ -1,0 +1,141 @@
+name: Release — Official Signed Portable Win10/11 Bundle
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Existing Git tag to build and publish (e.g. v4.1.0)"
+        required: true
+        default: "v4.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish-portable:
+    name: Build & Publish Official PSF-Signed Portable Win10/11 Bundle
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUTF8: "1"
+    steps:
+      - name: Checkout repository (full commit history)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python 3.12 (x64)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node.js 22 (x64)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Pre-release 13-Gate Quality, Security & Performance Gate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -B tests/run_regression_suite.py
+          if ($LASTEXITCODE -ne 0) {
+            throw "Pre-release 13-Gate verification failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Build Authenticode-Signed Portable Release Bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -B tools/build_portable_release.py --out-dir dist
+          if ($LASTEXITCODE -ne 0) {
+            throw "Portable release builder failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Smoke-test embedded signed Python runtime & verify ZIP SHA-256
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $bundleDir = "dist\Netflix-4K-HDR-Fix-v4.1-Portable-Win10-x64"
+          $zipPath = "dist\Netflix-4K-HDR-Fix-v4.1-Portable-Win10-x64.zip"
+          $shaPath = "dist\Netflix-4K-HDR-Fix-v4.1-Portable-Win10-x64.zip.sha256"
+          $embedPy = Join-Path $bundleDir "runtime\python.exe"
+
+          if (-not (Test-Path -LiteralPath $embedPy)) {
+            throw "Embedded signed python.exe missing: $embedPy"
+          }
+          if (-not (Test-Path -LiteralPath $zipPath)) {
+            throw "Portable release ZIP missing: $zipPath"
+          }
+          if (-not (Test-Path -LiteralPath $shaPath)) {
+            throw "Portable release .sha256 missing: $shaPath"
+          }
+
+          & $embedPy -B (Join-Path $bundleDir "netflix_win10_dcomp_companion.py") --self-test
+          if ($LASTEXITCODE -ne 0) {
+            throw "Embedded runtime companion --self-test failed with exit code $LASTEXITCODE"
+          }
+
+          & $embedPy -B (Join-Path $bundleDir "toggle_virtual_displays.py") --self-test
+          if ($LASTEXITCODE -ne 0) {
+            throw "Embedded runtime toggle_virtual_displays --self-test failed with exit code $LASTEXITCODE"
+          }
+
+          $actualHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $recordedLine = (Get-Content -LiteralPath $shaPath -Raw).Trim()
+          $recordedHash = ($recordedLine -split "\s+")[0].ToLowerInvariant()
+          if ($actualHash -ne $recordedHash) {
+            throw "SHA-256 mismatch: actual=$actualHash vs recorded=$recordedHash"
+          }
+          Write-Host "[VERIFIED] Portable ZIP SHA-256 ($actualHash) & embedded Authenticode runtime self-tests PASSED."
+
+      - name: Publish GitHub Release & Upload All 4 Production Assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tagName = if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            "${{ inputs.tag_name }}"
+          } else {
+            "${{ github.ref_name }}"
+          }
+          if (-not $tagName) {
+            throw "Resolved tag_name is empty"
+          }
+          $releaseTitle = "Netflix & Streaming Win10 4K HDR10 / Atmos Suite $tagName"
+          $assets = @(
+            "dist/Netflix-4K-HDR-Fix-v4.1-Portable-Win10-x64.zip",
+            "dist/Netflix-4K-HDR-Fix-v4.1-Portable-Win10-x64.zip.sha256",
+            "Netflix_Win10_4K_HDR_Fix.user.js",
+            "Streaming_HDR_Assistant.user.js"
+          )
+          foreach ($asset in $assets) {
+            if (-not (Test-Path -LiteralPath $asset)) {
+              throw "Required release asset missing: $asset"
+            }
+          }
+
+          $exists = $true
+          gh release view $tagName *> $null
+          if ($LASTEXITCODE -ne 0) {
+            $exists = $false
+          }
+
+          if ($exists) {
+            gh release upload $tagName @assets --clobber
+            if ($LASTEXITCODE -ne 0) {
+              throw "gh release upload failed for $tagName"
+            }
+          } else {
+            gh release create $tagName @assets --verify-tag --generate-notes --title $releaseTitle
+            if ($LASTEXITCODE -ne 0) {
+              throw "gh release create failed for $tagName"
+            }
+          }
+
+          gh release view $tagName --json tagName,url,assets
