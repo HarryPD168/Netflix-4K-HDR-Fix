@@ -47,7 +47,33 @@
     const origJsonParse = win.JSON && typeof win.JSON.parse === "function" ? win.JSON.parse.bind(win.JSON) : JSON.parse;
     const origJsonStringify =
         win.JSON && typeof win.JSON.stringify === "function" ? win.JSON.stringify.bind(win.JSON) : JSON.stringify;
+    const URLCtor = typeof win.URL === "function" ? win.URL : typeof URL === "function" ? URL : null;
+    const URLSearchParamsCtor =
+        typeof win.URLSearchParams === "function"
+            ? win.URLSearchParams
+            : typeof URLSearchParams === "function"
+              ? URLSearchParams
+              : null;
     const nowMs = () => ((win.Date && typeof win.Date.now === "function" ? win.Date.now() : Date.now()) || 0);
+
+    function readSearchQueryParam(searchStr, key) {
+        const s = String(searchStr || "");
+        if (!s) return "";
+        if (URLSearchParamsCtor) {
+            try {
+                const sp = new URLSearchParamsCtor(s);
+                return String(sp.get(key) || "");
+            } catch (_) {}
+        }
+        const esc = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const m = s.match(new RegExp("(?:^|[?&])" + esc + "=([^&#]*)"));
+        if (!m || !m[1]) return "";
+        try {
+            return decodeURIComponent(m[1].replace(/\+/g, " "));
+        } catch (_) {
+            return m[1];
+        }
+    }
 
     // -------------------------------------------------------------------------
     // Strict Domain Isolation & Sub-Iframe Filter
@@ -173,6 +199,9 @@
     let leaseArmed = safeSessionGet(STORAGE_KEY_LEASE_ARMED) === "1";
     let reloadingForHdrSwitch = false;
     let hdrSwitchInFlight = false;
+    let leaseHeartbeatInFlight = false;
+    let sdrOverrideInFlight = false;
+    let pageUnloadReleaseSent = false;
 
     let companionOnline = false;
     let companionStatus = null;
@@ -183,8 +212,11 @@
 
     let isPlaybackSessionActive = false;
     let currentMediaKey = "";
+    let currentMediaKeyEnteredTs = 0;
     let lastSdrOverrideKey = "";
+    let lastSdrOverrideTs = 0;
     let lastReleasedHdrMediaKey = "";
+    let quarkVidUidSeq = 0;
 
     // Current detected stream/master state
     const mediaState = {
@@ -347,8 +379,16 @@
 
         try {
             if (PLATFORM_ID === "youtube") {
-                const ytMain = doc.querySelector("#movie_player video.html5-main-video, #movie_player video");
-                if (ytMain) return ytMain;
+                const path = String((win.location && win.location.pathname) || "");
+                if (path.startsWith("/shorts/")) {
+                    const ytShorts = doc.querySelector(
+                        "#shorts-player video.html5-main-video, #shorts-player video, ytd-shorts video"
+                    );
+                    if (ytShorts) return ytShorts;
+                } else {
+                    const ytMain = doc.querySelector("#movie_player video.html5-main-video, #movie_player video");
+                    if (ytMain) return ytMain;
+                }
             } else if (PLATFORM_ID === "bilibili") {
                 const biliMain = doc.querySelector(
                     ".bpx-player-video-wrap video, #bilibili-player video, .bilibili-live-player-video video, #live-player video"
@@ -524,11 +564,13 @@
     }
 
     function sendLeaseHeartbeat() {
-        if (!isPlaybackSessionActive || !companionOnline) return;
+        if (!isPlaybackSessionActive || !companionOnline || leaseHeartbeatInFlight) return;
+        if (reloadingForHdrSwitch || hdrSwitchInFlight) return;
         if (mediaState.contentRange !== "hdr") return;
         if (!isWindowsHdrActive()) return;
         if (!leaseArmed && !isCompanionLeaseActive()) return;
 
+        leaseHeartbeatInFlight = true;
         callCompanion(
             "/hdr/lease",
             "POST",
@@ -542,15 +584,22 @@
             1800,
             false
         ).then((res) => {
-            if (res && res.ok && res.hdr_lease && companionStatus) {
-                companionStatus.hdr_lease = res.hdr_lease;
+            leaseHeartbeatInFlight = false;
+            if (res && res.ok) {
+                if (res.hdr_lease && companionStatus) {
+                    companionStatus.hdr_lease = res.hdr_lease;
+                }
+                return;
             }
+            companionOnline = false;
+            syncHeartbeatLoop();
         });
     }
 
     function syncHeartbeatLoop() {
         const shouldHeartbeat =
             isPlaybackSessionActive &&
+            companionOnline &&
             mediaState.contentRange === "hdr" &&
             isWindowsHdrActive() &&
             (leaseArmed || isCompanionLeaseActive());
@@ -579,7 +628,9 @@
         if (!hadArmed && !platformListedInLease) return;
 
         leaseArmed = false;
-        safeSessionRemove(STORAGE_KEY_LEASE_ARMED);
+        if (!useKeepalive) {
+            safeSessionRemove(STORAGE_KEY_LEASE_ARMED);
+        }
         if (heartbeatTimer !== null) {
             win.clearInterval(heartbeatTimer);
             heartbeatTimer = null;
@@ -607,61 +658,81 @@
     }
 
     function evaluateSdrWashoutProtection() {
-        if (!isPlaybackSessionActive || hdrSwitchInFlight || reloadingForHdrSwitch) return;
+        if (
+            !sdrOverrideInFlight &&
+            companionStatus &&
+            companionStatus.display &&
+            companionStatus.display.hdr_enabled === false
+        ) {
+            lastSdrOverrideKey = "";
+        }
+
+        if (!isPlaybackSessionActive || hdrSwitchInFlight || reloadingForHdrSwitch || sdrOverrideInFlight) return;
         if (mediaState.contentRange !== "sdr" || !mediaState.metadataReady) return;
 
-        // If this tab previously armed an HDR lease on a prior HDR video and navigated to an SDR video, release session first
-        if (leaseArmed && currentMediaKey && lastReleasedHdrMediaKey !== currentMediaKey) {
+        const canTriggerSdrOverrideNow = Boolean(
+            mediaState.videoPlaying &&
+                companionOnline &&
+                companionStatus &&
+                companionStatus.display &&
+                companionStatus.display.hdr_enabled === true &&
+                companionStatus.hdr_lease &&
+                companionStatus.hdr_lease.active === true
+        );
+
+        // If this tab previously armed an HDR lease on a prior HDR video and navigated to an SDR video
+        // (where sdr_override isn't immediately taking over), release this session once.
+        if (!canTriggerSdrOverrideNow && leaseArmed && currentMediaKey && lastReleasedHdrMediaKey !== currentMediaKey) {
             lastReleasedHdrMediaKey = currentMediaKey;
             releaseHdrLease("switched_to_sdr_or_left", false);
         }
 
-        if (!mediaState.videoPlaying) return;
-        if (!companionOnline || !companionStatus || !companionStatus.display) return;
-        if (companionStatus.display.hdr_enabled !== true) return;
+        if (!canTriggerSdrOverrideNow) return;
 
         // Automatic `sdr_override` ONLY when Windows HDR is held by a temporary auto-restore lease
-        if (companionStatus.hdr_lease && companionStatus.hdr_lease.active === true) {
-            const overrideDedupeKey = (currentMediaKey || "active") + "::lease_override";
-            if (lastSdrOverrideKey === overrideDedupeKey) return;
-            lastSdrOverrideKey = overrideDedupeKey;
+        const overrideDedupeKey = (currentMediaKey || "active") + "::lease_override";
+        if (lastSdrOverrideKey === overrideDedupeKey) return;
+        if (lastSdrOverrideTs > 0 && nowMs() - lastSdrOverrideTs < 4000 && lastSdrOverrideKey !== "") return;
+        lastSdrOverrideKey = overrideDedupeKey;
+        lastSdrOverrideTs = nowMs();
+        sdrOverrideInFlight = true;
 
-            callCompanion(
-                "/hdr/lease",
-                "POST",
-                {
-                    action: "sdr_override",
-                    session_id: SESSION_ID,
-                    platform: PLATFORM_ID,
-                    content_range: "sdr",
-                },
-                3500,
-                false
-            ).then((res) => {
-                leaseArmed = false;
-                safeSessionRemove(STORAGE_KEY_LEASE_ARMED);
-                if (res && res.ok) {
-                    if (typeof res.hdr_enabled === "boolean") {
-                        localHdrOverride = res.hdr_enabled;
-                        localHdrOverrideUntil = nowMs() + 2000;
-                        if (companionStatus && companionStatus.display) {
-                            companionStatus.display.hdr_enabled = res.hdr_enabled;
-                        }
+        callCompanion(
+            "/hdr/lease",
+            "POST",
+            {
+                action: "sdr_override",
+                session_id: SESSION_ID,
+                platform: PLATFORM_ID,
+                content_range: "sdr",
+            },
+            3500,
+            false
+        ).then((res) => {
+            sdrOverrideInFlight = false;
+            leaseArmed = false;
+            safeSessionRemove(STORAGE_KEY_LEASE_ARMED);
+            if (res && res.ok) {
+                if (typeof res.hdr_enabled === "boolean") {
+                    localHdrOverride = res.hdr_enabled;
+                    localHdrOverrideUntil = nowMs() + 2000;
+                    if (companionStatus && companionStatus.display) {
+                        companionStatus.display.hdr_enabled = res.hdr_enabled;
                     }
-                    if (companionStatus && res.hdr_lease) {
-                        companionStatus.hdr_lease = res.hdr_lease;
-                    }
-                    const remainingSessions =
-                        res.hdr_lease && typeof res.hdr_lease.session_count === "number"
-                            ? res.hdr_lease.session_count
-                            : 0;
-                    if (remainingSessions === 0) {
-                        showHudNotice("🎬 检测到 SDR 片源 · 正在自动归还临时 HDR 租约并切回原生 SDR 防发灰…", 5000);
-                    }
-                    renderHud();
                 }
-            });
-        }
+                if (companionStatus && res.hdr_lease) {
+                    companionStatus.hdr_lease = res.hdr_lease;
+                }
+                const remainingSessions =
+                    res.hdr_lease && typeof res.hdr_lease.session_count === "number"
+                        ? res.hdr_lease.session_count
+                        : 0;
+                if (remainingSessions === 0) {
+                    showHudNotice("🎬 检测到 SDR 片源 · 正在自动归还临时 HDR 租约并切回原生 SDR 防发灰…", 5000);
+                }
+                renderHud();
+            }
+        });
     }
 
     function buildTimestampPreservingReloadUrl() {
@@ -688,21 +759,32 @@
         if (sec < 2) return href;
 
         try {
-            const u = new win.URL(href);
-            if (PLATFORM_ID === "youtube") {
-                if (u.pathname === "/watch" || u.pathname.startsWith("/watch/")) {
-                    u.searchParams.set("t", sec + "s");
-                    return u.toString();
+            if (URLCtor) {
+                const u = new URLCtor(href);
+                if (PLATFORM_ID === "youtube") {
+                    if (u.pathname === "/watch" || u.pathname.startsWith("/watch/")) {
+                        u.searchParams.set("t", sec + "s");
+                        return u.toString();
+                    }
+                } else if (PLATFORM_ID === "bilibili") {
+                    if (
+                        /^\/video\/(bv[0-9a-z]+|av\d+)/i.test(u.pathname) ||
+                        u.pathname.startsWith("/bangumi/play/")
+                    ) {
+                        u.searchParams.set("t", String(sec));
+                        return u.toString();
+                    }
                 }
-            } else if (PLATFORM_ID === "bilibili") {
-                if (
-                    /^\/video\/(bv[0-9a-z]+|av\d+)/i.test(u.pathname) ||
-                    u.pathname.startsWith("/bangumi/play/")
-                ) {
-                    u.searchParams.set("t", String(sec));
-                    return u.toString();
-                }
+                return href;
             }
+            const tVal = PLATFORM_ID === "youtube" ? sec + "s" : String(sec);
+            const hashIdx = href.indexOf("#");
+            const base = hashIdx === -1 ? href : href.slice(0, hashIdx);
+            const hash = hashIdx === -1 ? "" : href.slice(hashIdx);
+            const replaced = /[?&]t=[^&#]*/.test(base)
+                ? base.replace(/([?&])t=[^&#]*/, "$1t=" + tVal)
+                : base + (base.indexOf("?") === -1 ? "?t=" : "&t=") + tVal;
+            return replaced + hash;
         } catch (_) {}
         return href;
     }
@@ -713,12 +795,13 @@
         try {
             if (targetUrl && targetUrl !== curHref && typeof win.location.replace === "function") {
                 win.location.replace(targetUrl);
-                return;
-            }
-            if (win.location && typeof win.location.reload === "function") {
+            } else if (win.location && typeof win.location.reload === "function") {
                 win.location.reload();
             }
         } catch (_) {}
+        win.setTimeout(() => {
+            reloadingForHdrSwitch = false;
+        }, 1500);
     }
 
     // STRICT USER RULE: Only invoked by explicit user click on a 1-Click HDR/SDR HUD button
@@ -726,6 +809,7 @@
         const P = win.Promise || Promise;
         if (hdrSwitchInFlight || !origFetch) return P.resolve(false);
         const enableHdr = typeof wantEnable === "boolean" ? wantEnable : !isWindowsHdrActive();
+        const shouldReloadAfterHdrOn = PLATFORM_ID !== "quark";
         hdrSwitchInFlight = true;
         renderHud();
 
@@ -746,10 +830,12 @@
                   };
 
             if (enableHdr) {
-                reloadingForHdrSwitch = true;
+                reloadingForHdrSwitch = shouldReloadAfterHdrOn;
                 leaseArmed = true;
                 safeSessionSet(STORAGE_KEY_LEASE_ARMED, "1");
-                safeSessionSet(STORAGE_KEY_RELOAD_GUARD, String(nowMs()));
+                if (shouldReloadAfterHdrOn) {
+                    safeSessionSet(STORAGE_KEY_RELOAD_GUARD, String(nowMs()));
+                }
             }
 
             return callCompanion("/hdr", "POST", payload, 5000, false).then((res) => {
@@ -767,11 +853,19 @@
                     }
 
                     if (enableHdr) {
-                        showHudNotice("✨ 已开启系统 HDR10 (退出自动回 SDR) · 正在续播拉取 HDR 母带…", 4000);
-                        renderHud();
-                        win.setTimeout(() => {
-                            reloadPreservingPlaybackPosition();
-                        }, RELOAD_AFTER_HDR_ON_MS);
+                        if (shouldReloadAfterHdrOn) {
+                            showHudNotice("✨ 已开启系统 HDR10 (退出自动回 SDR) · 正在续播拉取 HDR 母带…", 4000);
+                            renderHud();
+                            win.setTimeout(() => {
+                                reloadPreservingPlaybackPosition();
+                            }, RELOAD_AFTER_HDR_ON_MS);
+                        } else {
+                            reloadingForHdrSwitch = false;
+                            syncHeartbeatLoop();
+                            showHudNotice("✨ 已开启系统 HDR10 (关闭预览自动回 SDR)", 4000);
+                            renderHud();
+                            resumePausedVideos(pausedVids);
+                        }
                     } else {
                         reloadingForHdrSwitch = false;
                         leaseArmed = false;
@@ -826,15 +920,11 @@
         const loc = win.location;
         if (!loc) return "";
         const path = String(loc.pathname || "");
-        try {
-            if (path === "/watch" || path.startsWith("/watch/")) {
-                const params = new win.URLSearchParams(String(loc.search || ""));
-                return String(params.get("v") || "");
-            }
-            const m = path.match(/^\/(?:shorts|live|embed)\/([A-Za-z0-9_-]{6,})/);
-            if (m) return m[1];
-        } catch (_) {}
-        return "";
+        if (path === "/watch" || path.startsWith("/watch/")) {
+            return readSearchQueryParam(loc.search, "v");
+        }
+        const m = path.match(/^\/(?:shorts|live|embed)\/([A-Za-z0-9_-]{6,})/);
+        return m ? m[1] : "";
     }
 
     function isYoutubePlaybackRoute() {
@@ -848,11 +938,21 @@
         );
     }
 
+    function getActiveYoutubePlayerElement() {
+        const doc = win.document;
+        if (!doc || typeof doc.getElementById !== "function") return null;
+        const path = String((win.location && win.location.pathname) || "");
+        if (path.startsWith("/shorts/")) {
+            return doc.getElementById("shorts-player") || doc.getElementById("movie_player");
+        }
+        return doc.getElementById("movie_player");
+    }
+
     function isYoutubeActiveView() {
         if (!isYoutubePlaybackRoute()) return false;
         const doc = win.document;
         if (!doc) return false;
-        if (typeof doc.getElementById === "function" && doc.getElementById("movie_player")) return true;
+        if (getActiveYoutubePlayerElement()) return true;
         return Boolean(pickPrimaryVideoElement());
     }
 
@@ -985,18 +1085,22 @@
     }
 
     function refreshYoutubeState() {
-        const doc = win.document;
-        const player = doc && typeof doc.getElementById === "function" ? doc.getElementById("movie_player") : null;
+        const player = getActiveYoutubePlayerElement();
         let vidId = getYoutubeVideoIdFromLocation();
+        let playerLoadedVidId = "";
 
         if (player && typeof player.getVideoData === "function") {
             try {
                 const vd = player.getVideoData();
-                if (vd && vd.video_id && !vidId) {
-                    vidId = String(vd.video_id);
+                if (vd && vd.video_id) {
+                    playerLoadedVidId = String(vd.video_id);
+                    if (!vidId) vidId = playerLoadedVidId;
                 }
             } catch (_) {}
         }
+
+        // Guard against SPA transition window where `#movie_player` still holds the previous video's runtime stats
+        const playerMatchesRouteVid = !vidId || !playerLoadedVidId || playerLoadedVidId === vidId;
 
         // Check `player.getPlayerResponse()` or `win.ytInitialPlayerResponse` if not cached yet
         if (vidId && !ytCacheByVideoId.has(vidId)) {
@@ -1016,20 +1120,20 @@
             }
         }
 
-        if (player && vidId) {
+        if (player && vidId && playerMatchesRouteVid) {
             tryApplyYoutubeAutoMaxQuality(player, vidId, false);
         }
 
         const vid = pickPrimaryVideoElement();
-        mediaState.liveWidth = vid ? Number(vid.videoWidth) || 0 : 0;
-        mediaState.liveHeight = vid ? Number(vid.videoHeight) || 0 : 0;
-        mediaState.videoPlaying = isVideoActivelyPlayingOrLoaded(vid);
+        mediaState.liveWidth = playerMatchesRouteVid && vid ? Number(vid.videoWidth) || 0 : 0;
+        mediaState.liveHeight = playerMatchesRouteVid && vid ? Number(vid.videoHeight) || 0 : 0;
+        mediaState.videoPlaying = playerMatchesRouteVid ? isVideoActivelyPlayingOrLoaded(vid) : false;
 
         let qLabel = "";
         let statsCodec = "";
         let statsColor = "";
         let availMaxTier = "";
-        if (player) {
+        if (player && playerMatchesRouteVid) {
             try {
                 if (typeof player.getPlaybackQualityLabel === "function") {
                     qLabel = String(player.getPlaybackQualityLabel() || "");
@@ -1102,7 +1206,6 @@
     // Adapter 2: Bilibili (`*.bilibili.com`)
     // -------------------------------------------------------------------------
     const biliCacheByKey = new Map();
-    let biliInitialSsrKey = "";
     let biliInitialSsrConsumed = false;
 
     function getBilibiliMediaKey() {
@@ -1116,17 +1219,17 @@
         }
         const vm = path.match(/^\/video\/(bv[0-9a-z]+|av\d+)/i);
         if (vm) {
-            let pagePart = "1";
-            try {
-                const sp = new win.URLSearchParams(String(loc.search || ""));
-                pagePart = String(sp.get("p") || "1");
-            } catch (_) {}
+            const pagePart = readSearchQueryParam(loc.search, "p") || "1";
             return vm[1].toLowerCase() + "_p" + pagePart;
         }
         const bm = path.match(/^\/bangumi\/play\/(ep\d+|ss\d+)/i);
         if (bm) return bm[1].toLowerCase();
         return "";
     }
+
+    // Bind `window.__playinfo__` strictly to the initial SSR boot route so in-page SPA BV navigations
+    // can NEVER consume stale SSR metadata from the initial video!
+    const biliBootSsrKey = PLATFORM_ID === "bilibili" ? getBilibiliMediaKey() : "";
 
     function isBilibiliPlaybackRoute() {
         return getBilibiliMediaKey() !== "";
@@ -1215,10 +1318,11 @@
         const key = getBilibiliMediaKey();
         if (!key) return;
 
-        if (!biliInitialSsrConsumed && win.__playinfo__) {
-            biliInitialSsrKey = key;
+        if (!biliInitialSsrConsumed && biliBootSsrKey && key === biliBootSsrKey && win.__playinfo__) {
             biliInitialSsrConsumed = true;
-            ingestBilibiliPlayinfo(win.__playinfo__, biliInitialSsrKey);
+            ingestBilibiliPlayinfo(win.__playinfo__, biliBootSsrKey);
+        } else if (!biliInitialSsrConsumed && key !== biliBootSsrKey) {
+            biliInitialSsrConsumed = true;
         }
 
         const vid = pickPrimaryVideoElement();
@@ -1304,6 +1408,20 @@
             mediaState.masterBadge = liveIsHdr
                 ? "直播 HDR 母带"
                 : (mediaState.maxMasterRes || "直播") + " SDR";
+        } else if (
+            mediaState.liveWidth > 0 &&
+            mediaState.videoPlaying &&
+            currentMediaKeyEnteredTs > 0 &&
+            nowMs() - currentMediaKeyEnteredTs >= 1500
+        ) {
+            mediaState.metadataReady = true;
+            const domIsHdr = /杜比视界|HDR/i.test(domQ);
+            mediaState.contentRange = domIsHdr ? "hdr" : "sdr";
+            mediaState.hdrStandard = /杜比视界/i.test(domQ) ? "Dolby Vision" : domIsHdr ? "HDR10" : "";
+            mediaState.maxMasterRes = classifyResolutionTier(mediaState.liveWidth, mediaState.liveHeight);
+            mediaState.masterBadge = domIsHdr
+                ? mediaState.hdrStandard + " 母带"
+                : (mediaState.maxMasterRes || "高清") + " SDR";
         }
 
         evaluateSdrWashoutProtection();
@@ -1505,16 +1623,24 @@
         const doc = win.document;
         if (!doc) return "";
 
-        const candidates = [];
+        const leafCandidates = [];
+        const containerCandidates = [];
+        const pushCandidate = (el, txt) => {
+            if (!txt || txt.length < 2 || txt.length > 260) return;
+            const isLeaf = !el.children || el.children.length === 0;
+            if (isLeaf) leafCandidates.push(txt);
+            else containerCandidates.push(txt);
+        };
+
         try {
             const selectors = [
                 "[class*='video-title']",
                 "[class*='file-name']",
                 "[class*='filename']",
                 "[class*='preview-title']",
-                "[class*='player-header']",
-                "[class*='header-title']",
                 ".ant-modal-title",
+                "[class*='header-title']",
+                "[class*='player-header']",
                 "[class*='title']",
             ];
             // Walk up from `<video>` first to prioritize title inside the active player modal
@@ -1523,13 +1649,11 @@
             while (cur && depth < 10) {
                 if (typeof cur.querySelectorAll === "function") {
                     const localHits = cur.querySelectorAll(
-                        "[class*='title'], [class*='name'], [class*='header']"
+                        "[class*='title'], [class*='file-name'], [class*='filename'], [class*='name']"
                     );
                     for (let i = 0; i < localHits.length && i < 20; i++) {
                         const txt = String(localHits[i].textContent || "").replace(/\s+/g, " ").trim();
-                        if (txt && txt.length >= 2 && txt.length <= 260) {
-                            candidates.push(txt);
-                        }
+                        pushCandidate(localHits[i], txt);
                     }
                 }
                 cur = cur.parentElement;
@@ -1540,18 +1664,21 @@
                 const els = doc.querySelectorAll(selectors[s]);
                 for (let i = 0; i < els.length && i < 12; i++) {
                     const txt = String(els[i].textContent || "").replace(/\s+/g, " ").trim();
-                    if (txt && txt.length >= 2 && txt.length <= 260) {
-                        candidates.push(txt);
-                    }
+                    pushCandidate(els[i], txt);
                 }
             }
         } catch (_) {}
 
+        const candidates = leafCandidates.concat(containerCandidates);
         // Prefer strings containing an actual video filename extension
         for (let i = 0; i < candidates.length; i++) {
-            if (VIDEO_EXT_RE.test(candidates[i])) return candidates[i];
+            if (VIDEO_EXT_RE.test(candidates[i])) {
+                return candidates[i].replace(/\s+\d{1,2}:\d{2}(?::\d{2})?\s*\/\s*\d{1,2}:\d{2}(?::\d{2})?.*$/, "").trim();
+            }
         }
-        if (candidates.length > 0) return candidates[0];
+        if (candidates.length > 0) {
+            return candidates[0].replace(/\s+\d{1,2}:\d{2}(?::\d{2})?\s*\/\s*\d{1,2}:\d{2}(?::\d{2})?.*$/, "").trim();
+        }
         return String(doc.title || "").trim();
     }
 
@@ -1569,9 +1696,19 @@
     function getQuarkMediaKey() {
         const vid = getActiveQuarkModalVideo();
         if (!vid) return "";
-        const title = extractQuarkVideoTitle(vid);
+        if (!vid.__shdrVidUid) {
+            vid.__shdrVidUid = "v" + ++quarkVidUidSeq;
+        }
         const src = String(vid.currentSrc || vid.src || "").slice(0, 96);
-        return "quark::" + (title || src || "modal");
+        if (src) {
+            vid.__shdrLockedKey = "quark::" + vid.__shdrVidUid + "::" + src;
+            return vid.__shdrLockedKey;
+        }
+        const title = extractQuarkVideoTitle(vid);
+        if (title && !vid.__shdrLockedKey) {
+            vid.__shdrLockedKey = "quark::" + vid.__shdrVidUid + "::" + title;
+        }
+        return vid.__shdrLockedKey || "quark::" + vid.__shdrVidUid;
     }
 
     function refreshQuarkState() {
@@ -1612,20 +1749,59 @@
     // Passive Network Observers (`fetch` & `XMLHttpRequest`, Zero Byte Mutation)
     // -------------------------------------------------------------------------
     function shouldObserveNetworkUrl(urlStr) {
-        if (!urlStr) return false;
-        if (PLATFORM_ID === "youtube") {
-            return urlStr.indexOf("/youtubei/v1/player") !== -1;
+        if (!urlStr || typeof urlStr !== "string") return false;
+        if (urlStr.startsWith("blob:") || urlStr.startsWith("data:")) return false;
+
+        const qIdx = urlStr.indexOf("?");
+        const hIdx = urlStr.indexOf("#");
+        let endIdx = urlStr.length;
+        if (qIdx !== -1 && qIdx < endIdx) endIdx = qIdx;
+        if (hIdx !== -1 && hIdx < endIdx) endIdx = hIdx;
+        const pathPart = urlStr.slice(0, endIdx);
+
+        // Hard fast-exit for media segments (`videoplayback`, `.m4s`, `.ts`, `.mp4`, `.m3u8`, `.webm`) & analytics
+        if (
+            pathPart.indexOf("videoplayback") !== -1 ||
+            /\.(?:m4s|ts|mp4|m3u8|webm|aac|mp3|flv)$/i.test(pathPart) ||
+            pathPart.indexOf("/log") !== -1 ||
+            pathPart.indexOf("ptracking") !== -1 ||
+            pathPart.indexOf("stats/") !== -1
+        ) {
+            return false;
         }
-        if (PLATFORM_ID === "bilibili") {
+
+        if (PLATFORM_ID === "youtube") {
             return (
-                urlStr.indexOf("/playurl") !== -1 ||
-                urlStr.indexOf("getRoomPlayInfo") !== -1
+                pathPart.indexOf("/youtubei/v1/player") !== -1 &&
+                pathPart.indexOf("/youtubei/v1/player/heartbeat") === -1
             );
         }
+        if (PLATFORM_ID === "bilibili") {
+            return pathPart.indexOf("/playurl") !== -1 || pathPart.indexOf("getRoomPlayInfo") !== -1;
+        }
         if (PLATFORM_ID === "tencent") {
-            return urlStr.indexOf("proxyhttp") !== -1 || urlStr.indexOf("vinfo") !== -1;
+            return pathPart.indexOf("proxyhttp") !== -1 || pathPart.indexOf("getvinfo") !== -1;
         }
         return false;
+    }
+
+    function extractBilibiliTargetKeyFromUrl(urlStr) {
+        if (!urlStr) return "";
+        const qIdx = urlStr.indexOf("?");
+        if (qIdx === -1) return "";
+        const qs = urlStr.slice(qIdx);
+        const bvid = readSearchQueryParam(qs, "bvid");
+        if (bvid && /^bv[0-9a-z]+$/i.test(bvid)) {
+            const curKey = getBilibiliMediaKey();
+            const lowerBv = bvid.toLowerCase();
+            if (curKey.startsWith(lowerBv + "_")) return curKey;
+            return lowerBv + "_p1";
+        }
+        const epId = readSearchQueryParam(qs, "ep_id");
+        if (epId && /^\d+$/.test(epId)) {
+            return "ep" + epId;
+        }
+        return "";
     }
 
     function dispatchObservedJson(urlStr, jsonObj) {
@@ -1633,7 +1809,7 @@
         if (PLATFORM_ID === "youtube" && urlStr.indexOf("/youtubei/v1/player") !== -1) {
             ingestYoutubePlayerResponse(jsonObj);
         } else if (PLATFORM_ID === "bilibili") {
-            ingestBilibiliPlayinfo(jsonObj, "");
+            ingestBilibiliPlayinfo(jsonObj, extractBilibiliTargetKeyFromUrl(urlStr));
         } else if (PLATFORM_ID === "tencent") {
             ingestTencentNetworkJson(jsonObj);
         }
@@ -1643,17 +1819,30 @@
         if (PLATFORM_ID === "quark") return; // Quark adapter uses pure modal DOM + `<video>` inspection
 
         if (origFetch && !win.fetch.__shdrObserved) {
-            const wrappedFetch = function (...args) {
-                let urlStr = "";
-                try {
-                    const first = args[0];
-                    urlStr = typeof first === "string" ? first : String((first && first.url) || "");
-                } catch (_) {}
-                const p = origFetch(...args);
+            const wrappedFetch = function (input, init) {
+                const urlStr =
+                    typeof input === "string"
+                        ? input
+                        : input && typeof input.url === "string"
+                          ? input.url
+                          : "";
+                const p =
+                    arguments.length <= 1
+                        ? origFetch(input)
+                        : arguments.length === 2
+                          ? origFetch(input, init)
+                          : origFetch.apply(win, arguments);
                 if (urlStr && shouldObserveNetworkUrl(urlStr) && p && typeof p.then === "function") {
                     p.then((resp) => {
                         try {
                             if (resp && resp.ok && typeof resp.clone === "function") {
+                                const ct =
+                                    resp.headers && typeof resp.headers.get === "function"
+                                        ? String(resp.headers.get("content-type") || "")
+                                        : "";
+                                if (ct && /^(?:video|audio|image|application\/octet-stream)\b/i.test(ct)) {
+                                    return;
+                                }
                                 resp.clone()
                                     .text()
                                     .then((txt) => {
@@ -1742,7 +1931,8 @@
         if (!container) return false;
 
         if (pillEl) {
-            if (pillEl.parentElement !== container) {
+            const curParent = pillEl.parentElement || pillEl.parentNode;
+            if (curParent !== container || pillEl.isConnected === false) {
                 try {
                     container.appendChild(pillEl);
                 } catch (_) {}
@@ -1824,7 +2014,7 @@
                 const next = !isYtAutoMaxEnabled();
                 setYtAutoMaxEnabled(next);
                 if (next) {
-                    const player = win.document && win.document.getElementById("movie_player");
+                    const player = getActiveYoutubePlayerElement();
                     tryApplyYoutubeAutoMaxQuality(player, getYoutubeVideoIdFromLocation(), true);
                 }
                 renderHud();
@@ -1872,9 +2062,20 @@
 
     function unmountPill() {
         clearHudFadeTimer();
-        if (pillEl && pillEl.parentElement) {
+        if (pillEl) {
+            const parent = pillEl.parentElement || pillEl.parentNode;
+            if (parent && typeof parent.removeChild === "function") {
+                try {
+                    parent.removeChild(pillEl);
+                } catch (_) {}
+            } else if (typeof pillEl.remove === "function") {
+                try {
+                    pillEl.remove();
+                } catch (_) {}
+            }
             try {
-                pillEl.parentElement.removeChild(pillEl);
+                if (pillEl.parentElement === parent) pillEl.parentElement = null;
+                if (pillEl.parentNode === parent) pillEl.parentNode = null;
             } catch (_) {}
         }
         hudHovering = false;
@@ -2169,11 +2370,13 @@
 
         const doc = win.document;
         if (doc && typeof doc.addEventListener === "function") {
-            doc.addEventListener("fullscreenchange", () => {
+            const onFullscreenChange = () => {
                 if (isPlaybackSessionActive && pillEl) {
                     ensurePillMounted();
                 }
-            });
+            };
+            doc.addEventListener("fullscreenchange", onFullscreenChange);
+            doc.addEventListener("webkitfullscreenchange", onFullscreenChange);
         }
     }
 
@@ -2203,12 +2406,14 @@
         }
         const nextKey = computeCurrentMediaKey();
         if (nextKey && currentMediaKey && nextKey !== currentMediaKey) {
-            // SPA video-to-video transition (e.g. YouTube /watch?v=A -> /watch?v=B)
+            // SPA video-to-video transition (e.g. YouTube /watch?v=A -> /watch?v=B or Bilibili BV1 -> BV2)
             currentMediaKey = nextKey;
+            currentMediaKeyEnteredTs = nowMs();
             resetMediaState();
             lastHudStateSignature = "";
         } else if (nextKey && !currentMediaKey) {
             currentMediaKey = nextKey;
+            currentMediaKeyEnteredTs = nowMs();
         }
 
         if (PLATFORM_ID === "youtube") refreshYoutubeState();
@@ -2223,7 +2428,9 @@
             return;
         }
         isPlaybackSessionActive = true;
+        pageUnloadReleaseSent = false;
         currentMediaKey = computeCurrentMediaKey();
+        currentMediaKeyEnteredTs = nowMs();
         resetMediaState();
         lastHudStateSignature = "";
 
@@ -2248,6 +2455,8 @@
     function leavePlaybackSession(reason) {
         if (!isPlaybackSessionActive) return;
         isPlaybackSessionActive = false;
+        reloadingForHdrSwitch = false;
+        clearBootProbeTimers();
 
         if (statusPollTimer !== null) {
             win.clearInterval(statusPollTimer);
@@ -2272,6 +2481,7 @@
         releaseHdrLease(reason || "switched_to_sdr_or_left", false);
 
         currentMediaKey = "";
+        currentMediaKeyEnteredTs = 0;
         resetMediaState();
     }
 
@@ -2323,6 +2533,21 @@
         }, delayMs || 60);
     }
 
+    function handleImmediateSpaRouteChange() {
+        // Synchronously invalidate stale video metadata or exit session on SPA route transitions
+        if (isPlaybackSessionActive) {
+            if (!isCurrentViewPlaybackActive()) {
+                leavePlaybackSession("switched_to_sdr_or_left");
+            } else {
+                const nextKey = computeCurrentMediaKey();
+                if (nextKey && currentMediaKey && nextKey !== currentMediaKey) {
+                    runPlatformAdapterTick();
+                }
+            }
+        }
+        scheduleRouteEvaluation(40);
+    }
+
     function installLifecycleHooks() {
         // Hook SPA History navigation (`pushState` / `replaceState` / `popstate` / `hashchange`)
         try {
@@ -2332,7 +2557,9 @@
                     if (typeof orig === "function") {
                         win.history[fn] = function (...args) {
                             const ret = orig.apply(this, args);
-                            scheduleRouteEvaluation(50);
+                            try {
+                                handleImmediateSpaRouteChange();
+                            } catch (_) {}
                             return ret;
                         };
                     }
@@ -2342,20 +2569,27 @@
         } catch (_) {}
 
         if (typeof win.addEventListener === "function") {
-            win.addEventListener("popstate", () => scheduleRouteEvaluation(50));
-            win.addEventListener("hashchange", () => scheduleRouteEvaluation(50));
+            win.addEventListener("popstate", handleImmediateSpaRouteChange);
+            win.addEventListener("hashchange", handleImmediateSpaRouteChange);
 
             if (PLATFORM_ID === "youtube") {
-                win.addEventListener("yt-navigate-finish", () => scheduleRouteEvaluation(40));
+                win.addEventListener("yt-navigate-finish", handleImmediateSpaRouteChange);
                 win.addEventListener("yt-player-updated", () => scheduleRouteEvaluation(40));
                 win.addEventListener("yt-page-data-updated", () => scheduleRouteEvaluation(40));
             }
 
             // Release auto-restore HDR lease on tab close / cross-origin navigation (unless reloading for HDR switch)
-            win.addEventListener("pagehide", () => {
-                if (!reloadingForHdrSwitch) {
+            const onUnloadRelease = () => {
+                if (!reloadingForHdrSwitch && !pageUnloadReleaseSent) {
+                    pageUnloadReleaseSent = true;
                     releaseHdrLease("switched_to_sdr_or_left", true);
                 }
+            };
+            win.addEventListener("pagehide", onUnloadRelease);
+            win.addEventListener("beforeunload", onUnloadRelease);
+            win.addEventListener("pageshow", () => {
+                pageUnloadReleaseSent = false;
+                reloadingForHdrSwitch = false;
             });
 
             win.addEventListener("visibilitychange", () => {
@@ -2385,6 +2619,7 @@
                 const startQuarkObserver = () => {
                     if (quarkDomObserver || !doc.body) return;
                     quarkDomObserver = new win.MutationObserver(() => {
+                        if (doc.visibilityState === "hidden") return;
                         if (quarkDomDebounceTimer !== null) return;
                         quarkDomDebounceTimer = win.setTimeout(() => {
                             quarkDomDebounceTimer = null;

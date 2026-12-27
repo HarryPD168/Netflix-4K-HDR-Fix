@@ -39,6 +39,10 @@ if SCRIPT_DIR not in sys.path:
 # UTF-8 console resilience across CP936 / CP950 / CP437 (#121 Item 5)
 try:
     _k32_cp = ctypes.WinDLL("kernel32")
+    _k32_cp.SetConsoleOutputCP.argtypes = [wintypes.UINT]
+    _k32_cp.SetConsoleOutputCP.restype = wintypes.BOOL
+    _k32_cp.SetConsoleCP.argtypes = [wintypes.UINT]
+    _k32_cp.SetConsoleCP.restype = wintypes.BOOL
     _k32_cp.SetConsoleOutputCP(65001)
     _k32_cp.SetConsoleCP(65001)
 except Exception:
@@ -51,7 +55,10 @@ for _s in (sys.stdout, sys.stderr):
             pass
 
 try:
-    ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    _u32_dpi = ctypes.WinDLL("user32")
+    _u32_dpi.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+    _u32_dpi.SetProcessDpiAwarenessContext.restype = wintypes.BOOL
+    _u32_dpi.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 except Exception:
     pass
 
@@ -75,10 +82,32 @@ user32 = ctypes.WinDLL("user32", use_last_error=True)
 
 kernel32.OpenMutexW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
 kernel32.OpenMutexW.restype = wintypes.HANDLE
+kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+kernel32.OpenProcess.restype = wintypes.HANDLE
+kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+kernel32.CloseHandle.restype = wintypes.BOOL
 kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
 kernel32.TerminateProcess.restype = wintypes.BOOL
 kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
 kernel32.WaitForSingleObject.restype = wintypes.DWORD
+
+user32.GetDisplayConfigBufferSizes.argtypes = [
+    wintypes.UINT,
+    ctypes.POINTER(wintypes.UINT),
+    ctypes.POINTER(wintypes.UINT),
+]
+user32.GetDisplayConfigBufferSizes.restype = wintypes.LONG
+user32.QueryDisplayConfig.argtypes = [
+    wintypes.UINT,
+    ctypes.POINTER(wintypes.UINT),
+    ctypes.c_void_p,
+    ctypes.POINTER(wintypes.UINT),
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+]
+user32.QueryDisplayConfig.restype = wintypes.LONG
+user32.DisplayConfigGetDeviceInfo.argtypes = [ctypes.c_void_p]
+user32.DisplayConfigGetDeviceInfo.restype = wintypes.LONG
 
 
 # ---------------------------------------------------------------------------
@@ -241,6 +270,8 @@ def probe_display_link_and_hdr() -> list[dict]:
     dxgi_outputs = []
     try:
         dxgi = ctypes.WinDLL("dxgi.dll")
+        dxgi.CreateDXGIFactory1.argtypes = [ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p)]
+        dxgi.CreateDXGIFactory1.restype = ctypes.c_int32
         iid_fac = make_guid("770aae78-f26f-4dba-a829-253c83d1b387")
         iid_out6 = make_guid("068346e8-aaec-4b84-add7-137f513f77a1")
         fac = ctypes.c_void_p()
@@ -308,6 +339,13 @@ def probe_display_link_and_hdr() -> list[dict]:
     dpi_pct = 100
     try:
         shcore = ctypes.WinDLL("shcore")
+        shcore.GetDpiForMonitor.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            ctypes.POINTER(wintypes.UINT),
+            ctypes.POINTER(wintypes.UINT),
+        ]
+        shcore.GetDpiForMonitor.restype = ctypes.c_int32
         if dxgi_outputs and dxgi_outputs[0]["monitor_handle"]:
             dx = wintypes.UINT(96)
             dy = wintypes.UINT(96)
@@ -471,11 +509,11 @@ def probe_companion_and_autorun(check_schtask_xml: bool = False) -> dict:
                 if "<Task" in raw_xml:
                     schtask_registered = True
                     schtask_pt0s = "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>" in raw_xml
-            m_arg_py = re.search(r"&quot;([^&]+\.py)&quot;|\"([^\"]+\.py)\"", raw_xml, flags=re.IGNORECASE)
-            if m_arg_py:
-                task_py_path = (m_arg_py.group(1) or m_arg_py.group(2) or "").strip()
-                if task_py_path and not os.path.isfile(task_py_path):
-                    schtask_registered = False
+                m_arg_py = re.search(r"&quot;([^&]+\.py)&quot;|\"([^\"]+\.py)\"", raw_xml, flags=re.IGNORECASE)
+                if m_arg_py:
+                    task_py_path = (m_arg_py.group(1) or m_arg_py.group(2) or "").strip()
+                    if task_py_path and not os.path.isfile(task_py_path):
+                        schtask_registered = False
     except Exception:
         pass
     if schtask_registered and not autorun_target_exists and "schtasks" in autorun_cmd.lower():
@@ -689,96 +727,117 @@ def probe_codecs_and_audio() -> dict:
     audio_info = {"friendly_name": "未检测到音频输出设备", "channels": 0, "sample_rate_hz": 0, "spatial_enabled": False}
     try:
         ole32 = ctypes.WinDLL("ole32")
-        ole32.CoInitializeEx(None, 0)
-        clsid_enum = make_guid("BCDE0395-E52F-467C-8E3D-C4579291692E")
-        iid_enum = make_guid("A95664D2-9614-4F35-A746-DE8DB63617E6")
-        iid_ac = make_guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2")
-        iid_sa = make_guid("BBF8E066-AAAA-49BE-9A4D-FD2A858EA27F")
-        pkey_name = PROPERTYKEY(make_guid("a45c254e-df1c-4efd-8020-67d146a850e0"), 14)
+        ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+        ole32.CoInitializeEx.restype = ctypes.c_int32
+        ole32.CoUninitialize.argtypes = []
+        ole32.CoUninitialize.restype = None
+        ole32.CoCreateInstance.argtypes = [
+            ctypes.POINTER(GUID),
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(GUID),
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        ole32.CoCreateInstance.restype = ctypes.c_int32
+        ole32.PropVariantClear.argtypes = [ctypes.POINTER(PROPVARIANT)]
+        ole32.PropVariantClear.restype = ctypes.c_int32
+        ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+        ole32.CoTaskMemFree.restype = None
 
-        enum_ptr = ctypes.c_void_p()
-        if (
-            ole32.CoCreateInstance(ctypes.byref(clsid_enum), None, 23, ctypes.byref(iid_enum), ctypes.byref(enum_ptr))
-            == 0
-            and enum_ptr.value
-        ):
-            vt_e = ctypes.cast(enum_ptr, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
-            get_def = ctypes.WINFUNCTYPE(
-                ctypes.c_int32, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)
-            )(vt_e[4])
-            rel_e = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)(vt_e[2])
-            try:
-                dev = ctypes.c_void_p()
-                if get_def(enum_ptr, 0, 1, ctypes.byref(dev)) == 0 and dev.value:
-                    vt_d = ctypes.cast(dev, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
-                    act = ctypes.WINFUNCTYPE(
-                        ctypes.c_int32,
-                        ctypes.c_void_p,
-                        ctypes.POINTER(GUID),
-                        wintypes.DWORD,
-                        ctypes.c_void_p,
-                        ctypes.POINTER(ctypes.c_void_p),
-                    )(vt_d[3])
-                    open_ps = ctypes.WINFUNCTYPE(
-                        ctypes.c_int32, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)
-                    )(vt_d[4])
-                    rel_d = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)(vt_d[2])
-                    try:
-                        ps = ctypes.c_void_p()
-                        if open_ps(dev, 0, ctypes.byref(ps)) == 0 and ps.value:
-                            vt_p = ctypes.cast(ps, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
-                            get_v = ctypes.WINFUNCTYPE(
-                                ctypes.c_int32, ctypes.c_void_p, ctypes.POINTER(PROPERTYKEY), ctypes.POINTER(PROPVARIANT)
-                            )(vt_p[5])
-                            rel_p = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)(vt_p[2])
-                            pv = PROPVARIANT()
-                            try:
-                                if get_v(ps, ctypes.byref(pkey_name), ctypes.byref(pv)) == 0 and pv.vt == 31:
-                                    audio_info["friendly_name"] = pv.u.pwszVal or "Audio Output"
-                            finally:
+        hr_co = ole32.CoInitializeEx(None, 0)
+        try:
+            clsid_enum = make_guid("BCDE0395-E52F-467C-8E3D-C4579291692E")
+            iid_enum = make_guid("A95664D2-9614-4F35-A746-DE8DB63617E6")
+            iid_ac = make_guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2")
+            iid_sa = make_guid("BBF8E066-AAAA-49BE-9A4D-FD2A858EA27F")
+            pkey_name = PROPERTYKEY(make_guid("a45c254e-df1c-4efd-8020-67d146a850e0"), 14)
+
+            enum_ptr = ctypes.c_void_p()
+            if (
+                ole32.CoCreateInstance(ctypes.byref(clsid_enum), None, 23, ctypes.byref(iid_enum), ctypes.byref(enum_ptr))
+                == 0
+                and enum_ptr.value
+            ):
+                vt_e = ctypes.cast(enum_ptr, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+                get_def = ctypes.WINFUNCTYPE(
+                    ctypes.c_int32, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)
+                )(vt_e[4])
+                rel_e = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)(vt_e[2])
+                try:
+                    dev = ctypes.c_void_p()
+                    if get_def(enum_ptr, 0, 1, ctypes.byref(dev)) == 0 and dev.value:
+                        vt_d = ctypes.cast(dev, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+                        act = ctypes.WINFUNCTYPE(
+                            ctypes.c_int32,
+                            ctypes.c_void_p,
+                            ctypes.POINTER(GUID),
+                            wintypes.DWORD,
+                            ctypes.c_void_p,
+                            ctypes.POINTER(ctypes.c_void_p),
+                        )(vt_d[3])
+                        open_ps = ctypes.WINFUNCTYPE(
+                            ctypes.c_int32, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)
+                        )(vt_d[4])
+                        rel_d = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)(vt_d[2])
+                        try:
+                            ps = ctypes.c_void_p()
+                            if open_ps(dev, 0, ctypes.byref(ps)) == 0 and ps.value:
+                                vt_p = ctypes.cast(ps, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+                                get_v = ctypes.WINFUNCTYPE(
+                                    ctypes.c_int32, ctypes.c_void_p, ctypes.POINTER(PROPERTYKEY), ctypes.POINTER(PROPVARIANT)
+                                )(vt_p[5])
+                                rel_p = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)(vt_p[2])
+                                pv = PROPVARIANT()
                                 try:
-                                    ole32.PropVariantClear(ctypes.byref(pv))
-                                except Exception:
-                                    pass
-                                rel_p(ps)
-
-                        ac = ctypes.c_void_p()
-                        if act(dev, ctypes.byref(iid_ac), 23, None, ctypes.byref(ac)) == 0 and ac.value:
-                            vt_ac = ctypes.cast(ac, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
-                            get_mix = ctypes.WINFUNCTYPE(
-                                ctypes.c_int32, ctypes.c_void_p, ctypes.POINTER(ctypes.POINTER(WAVEFORMATEX))
-                            )(vt_ac[8])
-                            rel_ac = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)(vt_ac[2])
-                            wf_p = ctypes.POINTER(WAVEFORMATEX)()
-                            try:
-                                if get_mix(ac, ctypes.byref(wf_p)) == 0 and wf_p:
-                                    audio_info["channels"] = int(wf_p.contents.nChannels)
-                                    audio_info["sample_rate_hz"] = int(wf_p.contents.nSamplesPerSec)
-                            finally:
-                                if wf_p:
+                                    if get_v(ps, ctypes.byref(pkey_name), ctypes.byref(pv)) == 0 and pv.vt == 31:
+                                        audio_info["friendly_name"] = pv.u.pwszVal or "Audio Output"
+                                finally:
                                     try:
-                                        ole32.CoTaskMemFree(wf_p)
+                                        ole32.PropVariantClear(ctypes.byref(pv))
                                     except Exception:
                                         pass
-                                rel_ac(ac)
+                                    rel_p(ps)
 
-                        sa = ctypes.c_void_p()
-                        if act(dev, ctypes.byref(iid_sa), 23, None, ctypes.byref(sa)) == 0 and sa.value:
-                            vt_sa = ctypes.cast(sa, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
-                            get_max_dyn = ctypes.WINFUNCTYPE(
-                                ctypes.c_int32, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)
-                            )(vt_sa[5])
-                            rel_sa = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)(vt_sa[2])
-                            try:
-                                max_dyn = ctypes.c_uint32(0)
-                                if get_max_dyn(sa, ctypes.byref(max_dyn)) == 0:
-                                    audio_info["spatial_enabled"] = max_dyn.value > 0
-                            finally:
-                                rel_sa(sa)
-                    finally:
-                        rel_d(dev)
-            finally:
-                rel_e(enum_ptr)
+                            ac = ctypes.c_void_p()
+                            if act(dev, ctypes.byref(iid_ac), 23, None, ctypes.byref(ac)) == 0 and ac.value:
+                                vt_ac = ctypes.cast(ac, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+                                get_mix = ctypes.WINFUNCTYPE(
+                                    ctypes.c_int32, ctypes.c_void_p, ctypes.POINTER(ctypes.POINTER(WAVEFORMATEX))
+                                )(vt_ac[8])
+                                rel_ac = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)(vt_ac[2])
+                                wf_p = ctypes.POINTER(WAVEFORMATEX)()
+                                try:
+                                    if get_mix(ac, ctypes.byref(wf_p)) == 0 and wf_p:
+                                        audio_info["channels"] = int(wf_p.contents.nChannels)
+                                        audio_info["sample_rate_hz"] = int(wf_p.contents.nSamplesPerSec)
+                                finally:
+                                    if wf_p:
+                                        try:
+                                            ole32.CoTaskMemFree(wf_p)
+                                        except Exception:
+                                            pass
+                                    rel_ac(ac)
+
+                            sa = ctypes.c_void_p()
+                            if act(dev, ctypes.byref(iid_sa), 23, None, ctypes.byref(sa)) == 0 and sa.value:
+                                vt_sa = ctypes.cast(sa, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+                                get_max_dyn = ctypes.WINFUNCTYPE(
+                                    ctypes.c_int32, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)
+                                )(vt_sa[5])
+                                rel_sa = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)(vt_sa[2])
+                                try:
+                                    max_dyn = ctypes.c_uint32(0)
+                                    if get_max_dyn(sa, ctypes.byref(max_dyn)) == 0:
+                                        audio_info["spatial_enabled"] = max_dyn.value > 0
+                                finally:
+                                    rel_sa(sa)
+                        finally:
+                            rel_d(dev)
+                finally:
+                    rel_e(enum_ptr)
+        finally:
+            if hr_co in (0, 1):
+                ole32.CoUninitialize()
     except Exception:
         pass
 
@@ -802,77 +861,88 @@ def probe_winrt_playready_sl3000() -> dict:
     }
     try:
         combase = ctypes.WinDLL("combase")
-        combase.RoInitialize(1)
+        combase.RoInitialize.argtypes = [ctypes.c_int]
+        combase.RoInitialize.restype = ctypes.c_int32
+        combase.RoUninitialize.argtypes = []
+        combase.RoUninitialize.restype = None
         combase.WindowsCreateString.argtypes = [wintypes.LPCWSTR, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)]
+        combase.WindowsCreateString.restype = ctypes.c_int32
         combase.WindowsDeleteString.argtypes = [ctypes.c_void_p]
+        combase.WindowsDeleteString.restype = ctypes.c_int32
         combase.RoActivateInstance.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        combase.RoActivateInstance.restype = ctypes.c_int32
 
-        def _hs(s: str):
-            h = ctypes.c_void_p()
-            combase.WindowsCreateString(s, len(s), ctypes.byref(h))
-            return h
-
-        cls_h = _hs("Windows.Media.Protection.ProtectionCapabilities")
-        insp = ctypes.c_void_p()
-        hr = combase.RoActivateInstance(cls_h, ctypes.byref(insp))
-        combase.WindowsDeleteString(cls_h)
-        if hr != 0 or not insp.value:
-            return out
-
-        vt_i = ctypes.cast(insp, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
-        qi = ctypes.WINFUNCTYPE(
-            ctypes.c_int32, ctypes.c_void_p, ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p)
-        )(vt_i[0])
-        rel_i = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)(vt_i[2])
-        iid_pc = make_guid("c7ac5d7e-7480-4d29-a464-7bcd913dd8e4")
-        pc = ctypes.c_void_p()
-        if qi(insp, ctypes.byref(iid_pc), ctypes.byref(pc)) != 0 or not pc.value:
-            rel_i(insp)
-            return out
-
-        vt_pc = ctypes.cast(pc, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
-        is_supp = ctypes.WINFUNCTYPE(
-            ctypes.c_int32, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)
-        )(vt_pc[6])
-        rel_pc = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)(vt_pc[2])
-
-        ks_h = _hs("com.microsoft.playready.recommendation.3000")
+        hr_ro = combase.RoInitialize(1)
         try:
-            for key, q_str in (
-                (
-                    "sl3000_4k_sdr_main10",
-                    'video/mp4; codecs="hvc1,mp4a"; features="decode-res-x=3840,decode-res-y=2160,decode-bitrate=20000000,decode-fps=60,decode-bpc=10"',
-                ),
-                (
-                    "sl3000_4k_hdr10",
-                    'video/mp4; codecs="hvc1,mp4a"; features="decode-res-x=3840,decode-res-y=2160,decode-bitrate=20000000,decode-fps=60,decode-bpc=10,hdr=1"',
-                ),
-                (
-                    "sl3000_hdcp22_type1",
-                    'video/mp4; codecs="hvc1,mp4a"; features="decode-res-x=3840,decode-res-y=2160,decode-bpc=10,hdcp=2"',
-                ),
-                (
-                    "sl3000_dolby_ec3_51",
-                    'video/mp4; codecs="hvc1,ec-3"; features="decode-res-x=3840,decode-res-y=2160,decode-bpc=10"',
-                ),
-                (
-                    "sl3000_dolby_atmos_joc",
-                    'video/mp4; codecs="hvc1,ec-3"; features="decode-res-x=3840,decode-res-y=2160,decode-bpc=10,audio-endpoint-codec=DD+JOC"',
-                ),
-            ):
-                th = _hs(q_str)
-                rv = ctypes.c_int(-1)
-                for _ in range(15):
-                    hr_q = is_supp(pc, th, ks_h, ctypes.byref(rv))
-                    if hr_q != 0 or rv.value != 1:
-                        break
-                    time.sleep(0.05)
-                combase.WindowsDeleteString(th)
-                out[key] = {0: "NotSupported", 1: "Maybe", 2: "Probably"}.get(rv.value, f"Code({rv.value})")
+            def _hs(s: str):
+                h = ctypes.c_void_p()
+                combase.WindowsCreateString(s, len(s), ctypes.byref(h))
+                return h
+
+            cls_h = _hs("Windows.Media.Protection.ProtectionCapabilities")
+            insp = ctypes.c_void_p()
+            hr = combase.RoActivateInstance(cls_h, ctypes.byref(insp))
+            combase.WindowsDeleteString(cls_h)
+            if hr != 0 or not insp.value:
+                return out
+
+            vt_i = ctypes.cast(insp, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+            qi = ctypes.WINFUNCTYPE(
+                ctypes.c_int32, ctypes.c_void_p, ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p)
+            )(vt_i[0])
+            rel_i = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)(vt_i[2])
+            iid_pc = make_guid("c7ac5d7e-7480-4d29-a464-7bcd913dd8e4")
+            pc = ctypes.c_void_p()
+            if qi(insp, ctypes.byref(iid_pc), ctypes.byref(pc)) != 0 or not pc.value:
+                rel_i(insp)
+                return out
+
+            vt_pc = ctypes.cast(pc, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+            is_supp = ctypes.WINFUNCTYPE(
+                ctypes.c_int32, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)
+            )(vt_pc[6])
+            rel_pc = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)(vt_pc[2])
+
+            ks_h = _hs("com.microsoft.playready.recommendation.3000")
+            try:
+                for key, q_str in (
+                    (
+                        "sl3000_4k_sdr_main10",
+                        'video/mp4; codecs="hvc1,mp4a"; features="decode-res-x=3840,decode-res-y=2160,decode-bitrate=20000000,decode-fps=60,decode-bpc=10"',
+                    ),
+                    (
+                        "sl3000_4k_hdr10",
+                        'video/mp4; codecs="hvc1,mp4a"; features="decode-res-x=3840,decode-res-y=2160,decode-bitrate=20000000,decode-fps=60,decode-bpc=10,hdr=1"',
+                    ),
+                    (
+                        "sl3000_hdcp22_type1",
+                        'video/mp4; codecs="hvc1,mp4a"; features="decode-res-x=3840,decode-res-y=2160,decode-bpc=10,hdcp=2"',
+                    ),
+                    (
+                        "sl3000_dolby_ec3_51",
+                        'video/mp4; codecs="hvc1,ec-3"; features="decode-res-x=3840,decode-res-y=2160,decode-bpc=10"',
+                    ),
+                    (
+                        "sl3000_dolby_atmos_joc",
+                        'video/mp4; codecs="hvc1,ec-3"; features="decode-res-x=3840,decode-res-y=2160,decode-bpc=10,audio-endpoint-codec=DD+JOC"',
+                    ),
+                ):
+                    th = _hs(q_str)
+                    rv = ctypes.c_int(-1)
+                    for _ in range(15):
+                        hr_q = is_supp(pc, th, ks_h, ctypes.byref(rv))
+                        if hr_q != 0 or rv.value != 1:
+                            break
+                        time.sleep(0.05)
+                    combase.WindowsDeleteString(th)
+                    out[key] = {0: "NotSupported", 1: "Maybe", 2: "Probably"}.get(rv.value, f"Code({rv.value})")
+            finally:
+                combase.WindowsDeleteString(ks_h)
+                rel_pc(pc)
+                rel_i(insp)
         finally:
-            combase.WindowsDeleteString(ks_h)
-            rel_pc(pc)
-            rel_i(insp)
+            if hr_ro in (0, 1):
+                combase.RoUninitialize()
     except Exception:
         pass
     return out

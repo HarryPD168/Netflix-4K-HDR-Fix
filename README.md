@@ -21,7 +21,8 @@
 | **`toggle_virtual_displays.py`** | `v4.0` 拓扑管理 | 原生 Win32 `SetupAPI` + `CfgMgr32` 虚拟显示适配器（`ROOT\*` / `SWD\*` / `UMB\*`）识别与开关，内置 3 层 `PCI\*` 物理显卡硬锁保护。 |
 | **`start_netflix_4k_companion.cmd`** | `v4.0` 快捷启动 | 执行机器码与动态特征码自检 (`--self-test`) 后重启守护进程与系统托盘。 |
 | **`tools/build_portable_release.py`** | `v4.0` 便携打包 | 拉取 Python 官方数字签名 `python-embed-amd64` 构建免装 Python、零防毒误报的绿色便携发布包 (`.zip` + `.sha256`)。 |
-| **`tests/run_regression_suite.py`** | `v4.0` 回归门禁 | 8 大离线回归与隐私脱敏门禁测试（机器码、RVA、扩展隔离、多平台 CORS、HDR 租约状态机、MKV/MP4 HDR 容器嗅探、双脚本语法与打包校验）。 |
+| **`tests/run_regression_suite.py`** | `v4.0` 验证门禁 | `<6s` 零闪屏 **11 大自动化质量、并发模糊测试、GDI/USER 句柄零泄漏与性能基准门禁**（含工作区与 `git log -p` 历史隐私脱敏扫描）。 |
+| **`tests/js_harness_runner.js`** | `v4.0` 沙箱测试 | 零依赖 Node.js `vm` 虚拟时钟与轻量 DOM 沙箱，验证双油猴脚本状态机与 `2,000` 次热路径性能基准。 |
 
 > *注：运行期自动生成的 `companion_daemon.log`（`512 KB` 自动轮转）、`rva_cache.json`、`virtual_display_state.json`、`companion_prefs.json` 均已纳入 `.gitignore` 隔离，且全项目启用 `-B` 零 `__pycache__` 保护。*
 
@@ -121,3 +122,30 @@ python -B tools\build_portable_release.py
    reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v "NetflixWin10DcompCompanion" /f
    ```
 3. 在 Tampermonkey 删除两个脚本并删除本项目文件夹即可，零任何系统或注册表残留。
+
+---
+
+## 6. 11 大自动化质量、并发安全、句柄泄漏与性能基准门禁 (`--test`)
+
+套件内置**完全离线、零显示器黑屏闪烁、`< 6 秒` 完成**的 11 层端到端自动化门禁与微基准测试套件：
+
+```bat
+Netflix_4K_控制中心.cmd --test
+:: 或直接调用 Python / Node 沙箱测试器：
+python -B tests\run_regression_suite.py
+node tests\js_harness_runner.js --gate=all
+```
+
+| 门禁编号 | 验证维度与性能 / 安全红线指标 |
+| :--- | :--- |
+| **Gate 1** | **全工作区与 `git log -p` 历史隐私脱敏门禁**：扫描所有追踪文件与完整 Git 提交历史，断言 `0` 个人路径、邮箱或特定硬件型号残留。 |
+| **Gate 2** | **编码、无 BOM、零 `__pycache__` 与批处理纯 ASCII 头门禁**：断言全部文本为无 BOM UTF-8、`0` 字节码残留、`.cmd` 在 `chcp 65001` 前为纯 7-bit ASCII。 |
+| **Gate 3** | **PE64 动态特征码、偏移位移 (`+8 disp32`) x64 跳板硬件实跑、`--extension-process` 隔离与缓存基准**：断言 `L1 < 0.5 ms`、`L2 < 5 ms`。 |
+| **Gate 4** | **24 线程并发回环 HTTP 模糊测试与 5 层防 CSRF / PNA 安全压测**：覆盖全白名单 Origin、恶意 Origin/DNS 重绑定拦截、越界 JSON/路径穿越拦截，断言 `0` 异常、`0` 死锁、连接信号量精确归位 `16`。 |
+| **Gate 5** | **`HdrLeaseManager` 8 场景穷举状态机矩阵**：验证 `90s` 播前预热、`22s` 观影心跳、`18s` 追剧切集零掉 SDR、`3.5s` `sdr_override` 快退、托盘手动转网页接管、播放器进程退出 `2.5s` 回退及手动 `Win+Alt+B` 互不干扰。 |
+| **Gate 6** | **二进制媒体容器 HDR 嗅探语料库与延迟基准**：覆盖前置 `moov`、64 位 `largesize == 1` 后置 `moov` `O(1)` 跳转、`dvhe`/`dvcC` 杜比视界、`vp09`/`vpcC`、MKV EBML PQ/HLG/SDR/杜比及畸形截断输入，断言单文件 `< 2 ms`。 |
+| **Gate 7** | **Win32 GDI / USER 句柄零泄漏与轮询微基准**：`GetGuiResources` 验证 100 轮动态托盘 `HICON` 创建销毁句柄净增严格为 `0`；`10,000` 次进程分类 `< 60 ms`，空闲本地播放器轮询 `< 1 ms`。 |
+| **Gate 8** | **虚拟显卡 3 层 `PCI\*` 物理显卡硬锁与 `pnputil` 负向拦截门禁**：验证多厂商物理总线硬锁与未知驱动默认闭锁保护。 |
+| **Gate 9** | **`Netflix_Win10_4K_HDR_Fix.user.js` Node `vm` 功能与热路径基准**：验证单例守卫、旧存储迁移、旧版 DOM 驱逐、HDR 租约全生命周期与 `pagehide` `keepalive` 释放，断言 `2,000` 次 `JSON.parse < 30 ms`。 |
+| **Gate 10** | **`Streaming_HDR_Assistant.user.js` Node `vm` 功能与零克隆基准**：验证 YouTube `SMPTEST2084` 带秒数续播、B站 `125/126` + 全景声 + SPA 脏状态失效、腾讯 `臻彩MAX` `sdr_override` 去重、夸克弹窗关闭释放，断言 `2,000` 次分片 `fetch` `0` 响应克隆且 `< 25 ms`。 |
+| **Gate 11** | **官方签名嵌入式 Python 便携打包端到端门禁** (`tools/build_portable_release.py --self-test`)：验证 PE64 `Authenticode` 签名目录、`._pth` 隔离、隐私闭锁拦截与确定性 `.zip` 归档。 |

@@ -43,7 +43,13 @@ import zipfile
 # UTF-8 console resilience across CP936 / CP950 / CP437 Windows consoles
 if os.name == "nt":
     try:
+        from ctypes import wintypes
+
         _k32 = ctypes.WinDLL("kernel32")
+        _k32.SetConsoleOutputCP.argtypes = [wintypes.UINT]
+        _k32.SetConsoleOutputCP.restype = wintypes.BOOL
+        _k32.SetConsoleCP.argtypes = [wintypes.UINT]
+        _k32.SetConsoleCP.restype = wintypes.BOOL
         _k32.SetConsoleOutputCP(65001)
         _k32.SetConsoleCP(65001)
     except Exception:
@@ -95,6 +101,7 @@ FORBIDDEN_STAGE_NAMES: frozenset[str] = frozenset(
         "dist",
         "build",
         "tools",
+        "tests",
     }
 )
 
@@ -227,8 +234,8 @@ def verify_pe64_authenticode(pe_path: str, require_authenticode: bool = True) ->
     cert_revision = 0
     cert_type = 0
 
-    if sec_file_offset > 0 and sec_size >= 8:
-        if sec_file_offset + sec_size > file_size:
+    if sec_file_offset > 0 or sec_size > 0:
+        if sec_file_offset < 0x80 or sec_size < 8 or sec_file_offset + sec_size > file_size:
             raise PortableBuildError(
                 f"Corrupt IMAGE_DIRECTORY_ENTRY_SECURITY range "
                 f"(offset=0x{sec_file_offset:X}, size={sec_size}, file_size={file_size}) in {pe_path}"
@@ -507,12 +514,27 @@ def extract_and_configure_runtime(
 
     with zipfile.ZipFile(embed_zip_path, "r") as zf:
         for member in zf.infolist():
-            rel_norm = os.path.normpath(member.filename)
-            if rel_norm.startswith("..") or os.path.isabs(rel_norm):
-                raise PortableBuildError(f"Unsafe path in embeddable zip: {member.filename!r}")
+            raw_name = member.filename
+            if not raw_name or raw_name.strip("/") == "":
+                continue
+            rel_norm = os.path.normpath(raw_name)
+            drive, _ = os.path.splitdrive(rel_norm)
+            if (
+                drive
+                or rel_norm == ".."
+                or rel_norm.startswith((".." + os.sep, "../", "..\\", "\\", "/"))
+                or os.path.isabs(rel_norm)
+            ):
+                raise PortableBuildError(f"Unsafe path in embeddable zip: {raw_name!r}")
+            if rel_norm == ".":
+                continue
             dest_path = os.path.abspath(os.path.join(runtime_root_abs, rel_norm))
-            if os.path.commonpath([runtime_root_abs, dest_path]) != runtime_root_abs:
-                raise PortableBuildError(f"ZipSlip path rejected: {member.filename!r}")
+            try:
+                common = os.path.commonpath([runtime_root_abs, dest_path])
+            except ValueError as exc:
+                raise PortableBuildError(f"Cross-drive ZipSlip path rejected: {raw_name!r}") from exc
+            if os.path.normcase(common) != os.path.normcase(runtime_root_abs):
+                raise PortableBuildError(f"ZipSlip path rejected: {raw_name!r}")
             if member.is_dir():
                 os.makedirs(dest_path, exist_ok=True)
             else:
@@ -591,11 +613,13 @@ def build_install_cmd_content() -> str:
         "chcp 65001 >nul",
         "",
         'set "ROOT_DIR=%~dp0"',
+        'pushd "%ROOT_DIR%" >nul 2>&1',
         'set "PY_EXE=%ROOT_DIR%runtime\\python.exe"',
         'if not exist "%PY_EXE%" (',
         "    echo [错误] 未找到内置便携运行环境: \"%PY_EXE%\"",
         "    echo 请确认已将压缩包完整解压后再双击运行本脚本（切勿直接在压缩包内预览双击）。",
         '    if "%~1"=="" pause',
+        "    popd >nul 2>&1",
         "    exit /b 1",
         ")",
         "",
@@ -608,6 +632,7 @@ def build_install_cmd_content() -> str:
         "if errorlevel 1 (",
         "    echo [错误] 守护进程自检或启动失败，请检查上方诊断输出。",
         '    if "%~1"=="" pause',
+        "    popd >nul 2>&1",
         "    exit /b 1",
         ")",
         "",
@@ -626,7 +651,7 @@ def build_install_cmd_content() -> str:
         "    echo     1. http://127.0.0.1:18924/userscripts/Netflix_Win10_4K_HDR_Fix.user.js",
         "    echo     2. http://127.0.0.1:18924/userscripts/Streaming_HDR_Assistant.user.js",
         '    if /I not "%~1"=="--no-browser" (',
-        '        "%PY_EXE%" -B -c "import urllib.request,webbrowser; [webbrowser.open(u) for u in (\'http://127.0.0.1:18924/userscripts/Netflix_Win10_4K_HDR_Fix.user.js\',\'http://127.0.0.1:18924/userscripts/Streaming_HDR_Assistant.user.js\') if (lambda x: x==200)(getattr(urllib.request.urlopen(u,timeout=0.4),\'status\',0))]" >nul 2>&1',
+        '        "%PY_EXE%" -B -c "import urllib.request,webbrowser; [webbrowser.open(u) for u in (\'http://127.0.0.1:18924/userscripts/Netflix_Win10_4K_HDR_Fix.user.js\',\'http://127.0.0.1:18924/userscripts/Streaming_HDR_Assistant.user.js\') if (lambda r: (r.close(), getattr(r,\'status\',0)==200)[1])(urllib.request.urlopen(u,timeout=0.4))]" >nul 2>&1',
         "    )",
         ")",
         "",
@@ -637,6 +662,7 @@ def build_install_cmd_content() -> str:
         "echo.",
         "echo [完成] 部署流程执行完毕！日常管理可随时双击「Netflix_4K_控制中心.cmd」。",
         'if "%~1"=="" pause',
+        "popd >nul 2>&1",
         "exit /b %DOCTOR_RC%",
         "",
     ]
@@ -660,6 +686,7 @@ def build_uninstall_cmd_content() -> str:
         "chcp 65001 >nul",
         "",
         'set "ROOT_DIR=%~dp0"',
+        'pushd "%ROOT_DIR%" >nul 2>&1',
         'set "PY_EXE=%ROOT_DIR%runtime\\python.exe"',
         'if not exist "%PY_EXE%" set "PY_EXE=python"',
         "",
@@ -671,7 +698,7 @@ def build_uninstall_cmd_content() -> str:
         'schtasks.exe /End /TN "\\NetflixWin10DcompCompanion" >nul 2>&1',
         'schtasks.exe /Delete /F /TN "\\NetflixWin10DcompCompanion" >nul 2>&1',
         'reg.exe delete "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" /v "NetflixWin10DcompCompanion" /f >nul 2>&1',
-        '"%PY_EXE%" -B -c "import ctypes,netflix_4k_ctl as c; k=ctypes.WinDLL(\'kernel32\'); [((k.TerminateProcess(h,0),k.WaitForSingleObject(h,2000),k.CloseHandle(h)) if h else None) for p in c.find_companion_daemon_pids() for h in (k.OpenProcess(0x00100001,False,p),)]" >nul 2>&1',
+        '"%PY_EXE%" -B -c "import netflix_4k_ctl as c; k=c.kernel32; [((k.TerminateProcess(h,0),k.WaitForSingleObject(h,2000),k.CloseHandle(h)) if h else None) for p in c.find_companion_daemon_pids() for h in (k.OpenProcess(0x00100001,False,p),)]" >nul 2>&1',
         "echo   已清理计划任务 \\NetflixWin10DcompCompanion 与 HKCU\\...\\Run 开机自启项。",
         "",
         "echo.",
@@ -699,6 +726,7 @@ def build_uninstall_cmd_content() -> str:
         "echo [完成] 系统与浏览器已 100%% 恢复至出厂原生状态（零任何系统 DLL 或浏览器文件改动）。",
         "echo        您现在可在 Edge 的 Tampermonkey 面板移除脚本，并直接删除本便携文件夹。",
         'if "%~1"=="" pause',
+        "popd >nul 2>&1",
         "exit /b 0",
         "",
     ]
@@ -970,7 +998,17 @@ def build_portable_release(
     t0 = time.perf_counter()
     abs_out_dir = os.path.abspath(out_dir)
     abs_source_root = os.path.abspath(source_root)
-    stage_dir = os.path.join(abs_out_dir, BUNDLE_NAME)
+    stage_dir = os.path.abspath(os.path.join(abs_out_dir, BUNDLE_NAME))
+    try:
+        src_vs_stage = os.path.commonpath([abs_source_root, stage_dir])
+    except ValueError:
+        src_vs_stage = ""
+    if os.path.normcase(stage_dir) == os.path.normcase(abs_source_root) or (
+        src_vs_stage and os.path.normcase(src_vs_stage) == os.path.normcase(stage_dir)
+    ):
+        raise PortableBuildError(
+            f"Refusing unsafe out_dir={abs_out_dir} whose stage_dir={stage_dir} overlaps source_root={abs_source_root}"
+        )
 
     os.makedirs(abs_out_dir, exist_ok=True)
     if os.path.exists(stage_dir):
@@ -1151,6 +1189,18 @@ def run_self_test(explicit_out_dir: str | None = None) -> int:
         except PortableBuildError:
             unsigned_rejected = True
         assert unsigned_rejected, "Unsigned PE64 MUST fail require_authenticode=True"
+
+        # 1b. ZipSlip traversal & drive-relative entry rejection test
+        for evil_member in ("../escape.dll", "C:escape.dll", "/abs_escape.dll"):
+            zipslip_path = os.path.join(temp_root, "zipslip_test.zip")
+            with zipfile.ZipFile(zipslip_path, "w", compression=zipfile.ZIP_DEFLATED) as z_evil:
+                z_evil.writestr(evil_member, b"evil")
+            slip_rejected = False
+            try:
+                extract_and_configure_runtime(zipslip_path, os.path.join(temp_root, "slip_rt"))
+            except PortableBuildError:
+                slip_rejected = True
+            assert slip_rejected, f"ZipSlip member {evil_member!r} MUST fail closed"
 
         # 2. Negative fail-closed privacy leak scanner assertion
         src_clean = os.path.join(temp_root, "src_clean")

@@ -1066,6 +1066,7 @@
         const p = fetchCompanionEndpoint("/status", "GET", undefined, 800).then((data) => {
             companionProbeInFlight = null;
             if (data && data.ok) {
+                const wasOffline = !companionApiOnline;
                 companionApiOnline = true;
                 companionOfflineDetected = false;
                 companionStatus = data;
@@ -1080,6 +1081,9 @@
                     triggerGpuFallbackError("COMPANION_GL_DISABLED");
                 } else if (hasWarning && activeKeySystem !== "SL3000" && isWatchPage()) {
                     triggerSl2000DegradationWarning(activeKeySystem);
+                }
+                if (wasOffline && isWatchPage()) {
+                    sendHdrLeaseHeartbeatIfActive();
                 }
                 syncDetailModalAdvisor();
                 if (badgeEl) renderBadge();
@@ -1210,6 +1214,14 @@
         if (!isWatchPage() || !isHdrDisplayActive() || !isHdrLeaseArmedOrActive()) {
             return P.resolve(null);
         }
+        if (!companionApiOnline) {
+            if (!companionOfflineDetected && companionLastProbeTs === 0 && !companionProbeInFlight) {
+                return probeCompanionStatus(false).then((st) =>
+                    st && st.ok ? sendHdrLeaseHeartbeatIfActive() : null
+                );
+            }
+            return P.resolve(null);
+        }
         leaseHeartbeatInFlight = true;
         return fetchCompanionEndpoint(
             "/hdr/lease",
@@ -1226,12 +1238,16 @@
             leaseHeartbeatInFlight = false;
             if (res && res.ok) {
                 companionApiOnline = true;
+                companionOfflineDetected = false;
                 if (res.hdr_lease) {
                     if (!companionStatus) companionStatus = { ok: true };
                     companionStatus.hdr_lease = res.hdr_lease;
                 }
+                return res;
             }
-            return res;
+            companionApiOnline = false;
+            companionOfflineDetected = true;
+            return null;
         });
     }
 
@@ -1276,9 +1292,12 @@
 
     function releaseHdrLeaseOnPageUnload() {
         if (pageUnloadReleaseSent || reloadingForHdrSwitch || hdrSwitchInFlight) return;
-        if (!isWatchPage() || !isHdrLeaseArmedOrActive()) return;
+        const onWatch = isWatchPage();
+        if (onWatch ? !isHdrLeaseArmedOrActive() : !isLeaseArmedInSession()) return;
         pageUnloadReleaseSent = true;
-        teardownActiveVideosSync();
+        if (onWatch) {
+            teardownActiveVideosSync();
+        }
         if (!origFetch) return;
         try {
             const p = origFetch(COMPANION_API_BASE + "/hdr/lease", {
@@ -1374,13 +1393,12 @@
                     companionHdrOverride = finalHdr;
                     companionHdrOverrideUntil = nowMs() + 1800;
                     lastHdrToggleTs = nowMs();
-                    if (companionStatus && companionStatus.display) {
-                        companionStatus.display.hdr_enabled = finalHdr;
-                    }
+                    if (!companionStatus) companionStatus = { ok: true };
+                    if (!companionStatus.display) companionStatus.display = {};
+                    companionStatus.display.hdr_enabled = finalHdr;
                     if (res.hdr_lease) {
-                        if (!companionStatus) companionStatus = { ok: true };
                         companionStatus.hdr_lease = res.hdr_lease;
-                    } else if (!finalHdr && companionStatus && companionStatus.hdr_lease) {
+                    } else if (!finalHdr && companionStatus.hdr_lease) {
                         companionStatus.hdr_lease.active = false;
                     }
                     if (res.edge_gpu) {
@@ -1398,6 +1416,7 @@
                     if (badgeEl) renderBadge();
                     const autoRestoreMsg = finalHdr && isAutoRestoreSdrHintEnabled();
                     if (isWatchPage()) {
+                        reloadingForHdrSwitch = true;
                         showTemporaryNoticeBanner(
                             finalHdr
                                 ? autoRestoreMsg
@@ -1413,6 +1432,9 @@
                                     win.location.reload();
                                 }
                             } catch (_) {}
+                            win.setTimeout(() => {
+                                reloadingForHdrSwitch = false;
+                            }, 1500);
                         }, 450);
                     } else {
                         showTemporaryNoticeBanner(
@@ -1560,6 +1582,16 @@
         return "仅 SD SDR (无4K/HDR母带)";
     }
 
+    function subtreeContainsVideoElement(root, depth = 0) {
+        if (!root || depth > 5) return false;
+        if (String(root.tagName || "").toUpperCase() === "VIDEO") return true;
+        const kids = root.children || [];
+        for (let i = 0; i < kids.length; i++) {
+            if (subtreeContainsVideoElement(kids[i], depth + 1)) return true;
+        }
+        return false;
+    }
+
     function suppressLegacyDuplicateScriptDom(extraContainer) {
         if (legacyDomCheckInFlight) return false;
         const doc = win.document;
@@ -1569,19 +1601,29 @@
         try {
             const foundNodes = [];
             const pushUnique = (el) => {
-                if (el && !el.removed && !foundNodes.includes(el)) {
-                    foundNodes.push(el);
+                if (!el || el.removed || foundNodes.includes(el)) return;
+                if (el.id === LEGACY_PREROLL_STAGE_ID && subtreeContainsVideoElement(el, 0)) {
+                    detected = true;
+                    return;
                 }
+                foundNodes.push(el);
             };
             if (typeof doc.getElementById === "function") {
                 pushUnique(doc.getElementById(LEGACY_DIAG_PILL_ID));
                 pushUnique(doc.getElementById(LEGACY_TITLE_ADVISOR_ID));
+                pushUnique(doc.getElementById(LEGACY_PREROLL_STAGE_ID));
             }
             const scanDirectKids = (parent) => {
                 const kids = (parent && parent.children) || [];
                 for (let i = 0; i < kids.length; i++) {
                     const ch = kids[i];
-                    if (ch && !ch.removed && (ch.id === LEGACY_DIAG_PILL_ID || ch.id === LEGACY_TITLE_ADVISOR_ID)) {
+                    if (
+                        ch &&
+                        !ch.removed &&
+                        (ch.id === LEGACY_DIAG_PILL_ID ||
+                            ch.id === LEGACY_TITLE_ADVISOR_ID ||
+                            ch.id === LEGACY_PREROLL_STAGE_ID)
+                    ) {
                         pushUnique(ch);
                     }
                 }
@@ -2091,6 +2133,7 @@
         renderBadge();
         if (isWatchPage()) {
             if (isHdrDisplayActive()) {
+                reloadingForHdrSwitch = true;
                 showTemporaryNoticeBanner(
                     next === "force_sdr"
                         ? "🎛️ 已切换为「强制 4K SDR 流」· 正在刷新重新拉流…"
@@ -2104,6 +2147,9 @@
                             win.location.reload();
                         }
                     } catch (_) {}
+                    win.setTimeout(() => {
+                        reloadingForHdrSwitch = false;
+                    }, 1500);
                 }, 300);
             } else {
                 showTemporaryNoticeBanner(
@@ -2131,6 +2177,8 @@
         const wasWatchPath = lastKnownPathname.includes("/watch");
         lastKnownPathname = curPath;
         const nowWatchPath = curPath.includes("/watch");
+        reloadingForHdrSwitch = false;
+        pageUnloadReleaseSent = false;
 
         // Collision B Root Fix (#178 §2.2) + HDR Lease Auto-Restore SDR on `/watch -> /browse`:
         // cleanly close `/watch` `<video>` & `MF_CDM` swapchain and release active HDR lease!
@@ -2194,7 +2242,6 @@
             probeCompanionStatus(true).then(() => {
                 sendHdrLeaseHeartbeatIfActive();
             });
-            sendHdrLeaseHeartbeatIfActive();
             armWatchFatalErrorWatchdogs();
         } else {
             ensureAdvisorBodyObserver();
@@ -2383,7 +2430,6 @@
             syncDetailModalAdvisor();
         } else {
             armWatchFatalErrorWatchdogs();
-            sendHdrLeaseHeartbeatIfActive();
         }
         probeCompanionStatus(false).then(() => {
             if (isWatchPage()) {
@@ -2414,6 +2460,14 @@
                 if (win.matchMedia("(video-dynamic-range: high)").matches) return true;
             }
         } catch (_) {}
+        if (
+            companionApiOnline &&
+            companionStatus &&
+            companionStatus.display &&
+            typeof companionStatus.display.hdr_enabled === "boolean"
+        ) {
+            return Boolean(companionStatus.display.hdr_enabled);
+        }
         return false;
     }
 
@@ -3058,6 +3112,15 @@
             videoEl.__nf4kUnhideSafetyTimer = null;
         }
         cleanupTemporaryAncestorOverrides(videoEl, true, false);
+        if (videoEl.__nf4kAttachedMk && videoEl.__nf4kAttachedMk.__nf4kBoundVideo === videoEl) {
+            videoEl.__nf4kAttachedMk.__nf4kBoundVideo = null;
+        }
+        videoEl.__nf4kAttachedMk = null;
+        videoEl.__nf4kAttachedMkPromise = null;
+        if (videoEl.__nf4kMediaSource && videoEl.__nf4kMediaSource.__nf4kVideoEl === videoEl) {
+            videoEl.__nf4kMediaSource.__nf4kVideoEl = null;
+        }
+        videoEl.__nf4kMediaSource = null;
         videoEl.__nf4kStagedTopRoot = null;
         videoEl.__nf4kVideoBound = false;
         activeVideoEls.delete(videoEl);
@@ -3074,8 +3137,13 @@
                     v.__nf4kMediaSource.__nf4kVideoSb &&
                     v.__nf4kMediaSource.__nf4kVideoSb.__nf4kBootstrapInFlight
             );
-            if (!hasActiveBoot && !isElementConnected(v) && (!v.src || v.ended)) {
-                releaseDetachedVideoResources(v);
+            if (!hasActiveBoot && !isElementConnected(v)) {
+                const msClosed = Boolean(v.__nf4kMediaSource && v.__nf4kMediaSource.readyState === "closed");
+                const blobRevoked =
+                    typeof v.src === "string" && v.src.startsWith("blob:") && !blobUrlToMediaSource.has(v.src);
+                if (!v.src || v.ended || v.error || v.__nf4kHasPlayed || msClosed || blobRevoked) {
+                    releaseDetachedVideoResources(v);
+                }
             }
         }
     }
@@ -3235,6 +3303,12 @@
         const wantWatch = Boolean(isWatchPage() && !hasAnotherConnectedVideoPlaying(videoEl));
         const curDpr = Number(win.devicePixelRatio) || 1;
         if (!prerollStageEl || prerollStageEl.removed || !isElementConnected(prerollStageEl)) {
+            if (prerollStageObserver) {
+                try {
+                    prerollStageObserver.disconnect();
+                } catch (_) {}
+                prerollStageObserver = null;
+            }
             const stage = win.document.createElement("div");
             stage.id = "nf4k-sl3000-preroll-stage";
             applyPrerollStageLayout(stage, wantWatch);
@@ -3936,6 +4010,9 @@
     // HDR Lease 5000ms Watch Heartbeat & Keepalive Page-Unload Release (`pagehide` + `beforeunload` fallback)
     if (typeof win.setInterval === "function") {
         win.setInterval(() => {
+            if (activeVideoEls.size > 1) {
+                pruneStaleVideos();
+            }
             sendHdrLeaseHeartbeatIfActive();
         }, 5000);
     }
@@ -4069,6 +4146,9 @@
                     hdrMql.addEventListener("change", () => {
                         const from1Click = companionHdrOverride !== null && nowMs() <= companionHdrOverrideUntil;
                         companionHdrOverride = null;
+                        if (!from1Click && companionStatus && companionStatus.display) {
+                            delete companionStatus.display.hdr_enabled;
+                        }
                         lastHdrToggleTs = nowMs();
                         const nowHdr = isHdrDisplayActive();
                         if (!nowHdr && !from1Click) {
@@ -4315,6 +4395,12 @@
             return;
         }
         if (activeVideoEls.size === 0) return;
+        if (
+            child.childElementCount === 0 ||
+            (Array.isArray(child.children) && child.children.length === 0)
+        ) {
+            return;
+        }
         const hasContains = typeof child.contains === "function";
         for (const v of activeVideoEls) {
             const hit = hasContains ? child.contains(v) : isAncestorOfNode(child, v);
@@ -5797,7 +5883,8 @@
     function inspectAndOptimizeManifest(obj, depth) {
         if (!obj || typeof obj !== "object" || depth > 6) return;
         if (Array.isArray(obj)) {
-            for (let i = 0; i < obj.length; i++) {
+            const lim = Math.min(obj.length, 16);
+            for (let i = 0; i < lim; i++) {
                 inspectAndOptimizeManifest(obj[i], depth + 1);
             }
             return;
@@ -5826,7 +5913,8 @@
     function hasManifestResponseTree(obj, depth) {
         if (!obj || typeof obj !== "object" || depth > 5) return false;
         if (Array.isArray(obj)) {
-            for (let i = 0; i < obj.length; i++) {
+            const lim = Math.min(obj.length, 16);
+            for (let i = 0; i < lim; i++) {
                 if (hasManifestResponseTree(obj[i], depth + 1)) return true;
             }
             return false;
@@ -5866,7 +5954,7 @@
 
     try {
         const origStringify = win.JSON.stringify;
-        win.JSON.stringify = function (value, ...rest) {
+        win.JSON.stringify = function (value, replacer, space) {
             try {
                 if (value && typeof value === "object") {
                     if (!Array.isArray(value) || value.length <= 16) {
@@ -5881,7 +5969,9 @@
                     }
                 }
             } catch (_) {}
-            return origStringify.call(this, value, ...rest);
+            if (arguments.length === 1) return origStringify.call(this, value);
+            if (arguments.length === 2) return origStringify.call(this, value, replacer);
+            return origStringify.call(this, value, replacer, space);
         };
     } catch (_) {}
 
@@ -5904,23 +5994,25 @@
 
     try {
         const origParse = win.JSON.parse;
-        win.JSON.parse = function (text, ...rest) {
-            const res = origParse.call(this, text, ...rest);
+        win.JSON.parse = function (text, reviver) {
+            const res =
+                arguments.length > 1 ? origParse.call(this, text, reviver) : origParse.call(this, text);
             try {
-                if (res && typeof res === "object" && typeof text === "string") {
+                if (res && typeof res === "object" && typeof text === "string" && text.length >= 20) {
                     if (
                         text.includes("playbackBadges") ||
-                        text.includes("hasDolbyVision") ||
-                        text.includes("hasHDR") ||
-                        text.includes("hasUltraHD")
+                        (text.includes("has") &&
+                            (text.includes("hasHDR") ||
+                                text.includes("hasDolbyVision") ||
+                                text.includes("hasUltraHD")))
                     ) {
                         harvestCatalogMetadata(res);
                     }
                     if (
-                        text.includes("videoTracks") ||
-                        text.includes("video_tracks") ||
-                        text.includes("bladeRunnerCode") ||
-                        text.includes("mslCode")
+                        (text.includes("video") &&
+                            (text.includes("videoTracks") || text.includes("video_tracks"))) ||
+                        (text.includes("Code") &&
+                            (text.includes("bladeRunnerCode") || text.includes("mslCode")))
                     ) {
                         inspectAndOptimizeManifest(res, 0);
                     }

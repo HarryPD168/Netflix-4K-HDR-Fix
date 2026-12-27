@@ -34,6 +34,10 @@ TOOL_VERSION = "v4.0"
 # Configure UTF-8 console codepage cleanly on CP936 / CP950 / CP437 Windows consoles (#121 Item 5)
 try:
     _k32_cp = ctypes.WinDLL("kernel32")
+    _k32_cp.SetConsoleOutputCP.argtypes = [wintypes.UINT]
+    _k32_cp.SetConsoleOutputCP.restype = wintypes.BOOL
+    _k32_cp.SetConsoleCP.argtypes = [wintypes.UINT]
+    _k32_cp.SetConsoleCP.restype = wintypes.BOOL
     _k32_cp.SetConsoleOutputCP(65001)
     _k32_cp.SetConsoleCP(65001)
 except Exception:
@@ -46,7 +50,10 @@ for _stream in (sys.stdout, sys.stderr):
             pass
 
 try:
-    ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    _u32_dpi = ctypes.WinDLL("user32")
+    _u32_dpi.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+    _u32_dpi.SetProcessDpiAwarenessContext.restype = wintypes.BOOL
+    _u32_dpi.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 except Exception:
     pass
 
@@ -268,6 +275,24 @@ cfgmgr32.CM_Get_DevNode_Status.argtypes = [
     wintypes.ULONG,
 ]
 cfgmgr32.CM_Get_DevNode_Status.restype = wintypes.DWORD
+
+user32.GetDisplayConfigBufferSizes.argtypes = [
+    wintypes.UINT,
+    ctypes.POINTER(wintypes.UINT),
+    ctypes.POINTER(wintypes.UINT),
+]
+user32.GetDisplayConfigBufferSizes.restype = wintypes.LONG
+user32.QueryDisplayConfig.argtypes = [
+    wintypes.UINT,
+    ctypes.POINTER(wintypes.UINT),
+    ctypes.c_void_p,
+    ctypes.POINTER(wintypes.UINT),
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+]
+user32.QueryDisplayConfig.restype = wintypes.LONG
+user32.DisplayConfigGetDeviceInfo.argtypes = [ctypes.c_void_p]
+user32.DisplayConfigGetDeviceInfo.restype = wintypes.LONG
 
 shell32.IsUserAnAdmin.argtypes = []
 shell32.IsUserAnAdmin.restype = wintypes.BOOL
@@ -613,6 +638,8 @@ def discover_display_adapters() -> dict:
 
 def enumerate_dxgi_adapters() -> list[dict]:
     dxgi = ctypes.WinDLL("dxgi.dll")
+    dxgi.CreateDXGIFactory1.argtypes = [ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p)]
+    dxgi.CreateDXGIFactory1.restype = ctypes.c_int32
     iid = make_guid("770aae78-f26f-4dba-a829-253c83d1b387")
     p_fac = ctypes.c_void_p()
     hr = dxgi.CreateDXGIFactory1(ctypes.byref(iid), ctypes.byref(p_fac))
@@ -738,9 +765,16 @@ def save_virtual_state(enabled_records: list[dict], action: str, state_path: str
         ],
     }
     tmp = f"{p}.tmp.{os.getpid()}"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(payload, f, indent=2, ensure_ascii=False)
-    os.replace(tmp, p)
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, ensure_ascii=False)
+        os.replace(tmp, p)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
 
 def select_enable_targets(

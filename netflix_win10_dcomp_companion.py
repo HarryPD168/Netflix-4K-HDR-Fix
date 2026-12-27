@@ -397,6 +397,27 @@ user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user32.GetWindowTextW.restype = ctypes.c_int
 user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 user32.PostMessageW.restype = wintypes.BOOL
+user32.GetDisplayConfigBufferSizes.argtypes = [
+    wintypes.UINT,
+    ctypes.POINTER(wintypes.UINT),
+    ctypes.POINTER(wintypes.UINT),
+]
+user32.GetDisplayConfigBufferSizes.restype = wintypes.LONG
+user32.QueryDisplayConfig.argtypes = [
+    wintypes.UINT,
+    ctypes.POINTER(wintypes.UINT),
+    ctypes.c_void_p,
+    ctypes.POINTER(wintypes.UINT),
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+]
+user32.QueryDisplayConfig.restype = wintypes.LONG
+user32.DisplayConfigGetDeviceInfo.argtypes = [ctypes.c_void_p]
+user32.DisplayConfigGetDeviceInfo.restype = wintypes.LONG
+user32.DisplayConfigSetDeviceInfo.argtypes = [ctypes.c_void_p]
+user32.DisplayConfigSetDeviceInfo.restype = wintypes.LONG
+user32.GetGuiResources.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+user32.GetGuiResources.restype = wintypes.DWORD
 
 ntdll.NtQueryInformationProcess.argtypes = [
     wintypes.HANDLE,
@@ -1257,25 +1278,35 @@ def get_process_command_line(h_proc) -> str:
     return ""
 
 
+_EDGE_RENDERER_TYPE_RE = re.compile(r"(?:^|\s)--type=renderer(?:\s|$)")
+_EDGE_TYPE_ARG_RE = re.compile(r'--type=([^\s"]+)')
+_EDGE_UTILITY_SUB_RE = re.compile(r'--utility-sub-type=([^\s"]+)')
+_EDGE_DISABLE_GPU_RE = re.compile(r"(?:^|\s)--disable-gpu(?:\s|$)")
+_EDGE_CRASH_COUNT_RE = re.compile(r"--gpu-recent-crash-count=(\d+)")
+_EDGE_PROFILE_DIR_RE = re.compile(r'--profile-directory=(?:"([^"]+)"|([^\s"]+))')
+
+
 def classify_edge_cmdline(cmdline: str) -> tuple[bool, str]:
     if not cmdline:
         return False, "UNKNOWN_NO_CMDLINE"
-    has_renderer = bool(re.search(r"(?:^|\s)--type=renderer(?:\s|$)", cmdline))
     has_utility_sub = "--utility-sub-type" in cmdline
-    if has_renderer and not has_utility_sub:
-        if "--extension-process" in cmdline:
-            return False, "RENDERER_EXT_SKIPPED"
-        return True, "RENDERER_WEB"
+    if "--type=renderer" in cmdline and not has_utility_sub:
+        if _EDGE_RENDERER_TYPE_RE.search(cmdline):
+            if "--extension-process" in cmdline:
+                return False, "RENDERER_EXT_SKIPPED"
+            return True, "RENDERER_WEB"
     if "MediaFoundationService" in cmdline:
         return False, "MF_CDM_LPAC_SKIPPED"
-    m_type = re.search(r"--type=([^\s\"]+)", cmdline)
+    if "--type=" not in cmdline:
+        return False, "BROWSER_ROOT_SKIPPED"
+    m_type = _EDGE_TYPE_ARG_RE.search(cmdline)
     if not m_type:
         return False, "BROWSER_ROOT_SKIPPED"
     t_val = m_type.group(1)
     if t_val == "gpu-process":
         return False, "GPU_PROCESS_SKIPPED"
     if has_utility_sub:
-        m_sub = re.search(r"--utility-sub-type=([^\s\"]+)", cmdline)
+        m_sub = _EDGE_UTILITY_SUB_RE.search(cmdline)
         sub_short = m_sub.group(1).split(".")[-1] if m_sub else "utility"
         return False, f"UTILITY_{sub_short}_SKIPPED"
     return False, f"OTHER_{t_val}_SKIPPED"
@@ -1751,6 +1782,7 @@ _LAST_RESTART_EDGE_TS = 0.0
 _DAEMON_PATCHED_COUNT_REF = [0]
 _DAEMON_GPU_STATE_REF: list[dict | None] = [None]
 _VDISP_CACHE_LOCK = threading.Lock()
+_VDISP_CACHE_TTL_SEC = 15.0
 _VDISP_CACHE_STATE: dict = {"ts": 0.0, "enabled_count": 0, "attached_desktop_outputs": 0}
 _NETFLIX_RETURN_URL_RE = re.compile(r"^https://www\.netflix\.com(?:/[A-Za-z0-9_\-/?=&%#.]*)?$")
 
@@ -1763,7 +1795,7 @@ def invalidate_vdisp_status_cache() -> None:
 def _get_cached_vdisp_counts(fallback_outputs: int) -> tuple[int, int]:
     now_m = time.monotonic()
     with _VDISP_CACHE_LOCK:
-        if _VDISP_CACHE_STATE["ts"] > 0.0 and (now_m - _VDISP_CACHE_STATE["ts"]) < 2.0:
+        if _VDISP_CACHE_STATE["ts"] > 0.0 and (now_m - _VDISP_CACHE_STATE["ts"]) < _VDISP_CACHE_TTL_SEC:
             return (
                 int(_VDISP_CACHE_STATE["enabled_count"]),
                 max(fallback_outputs, int(_VDISP_CACHE_STATE["attached_desktop_outputs"])),
@@ -1811,11 +1843,12 @@ def probe_edge_gpu_process(procs: list[dict] | None = None) -> dict:
         role = p.get("role")
         if role == "GPU_PROCESS_SKIPPED":
             gpu_pid = int(p["pid"])
-            if "--use-gl=disabled" in cmd or re.search(r"(?:^|\s)--disable-gpu(?:\s|$)", cmd):
+            if "--use-gl=disabled" in cmd or ("--disable-gpu" in cmd and _EDGE_DISABLE_GPU_RE.search(cmd)):
                 gl_disabled = True
-            m_cr = re.search(r"--gpu-recent-crash-count=(\d+)", cmd)
-            if m_cr:
-                crash_count = max(crash_count, int(m_cr.group(1)))
+            if "--gpu-recent-crash-count=" in cmd:
+                m_cr = _EDGE_CRASH_COUNT_RE.search(cmd)
+                if m_cr:
+                    crash_count = max(crash_count, int(m_cr.group(1)))
         elif role in ("BROWSER_ROOT_SKIPPED", "BROWSER_SKIPPED"):
             if browser_pid is None or "--disable-gpu-process-crash-limit" in cmd:
                 browser_pid = int(p["pid"])
@@ -1835,11 +1868,13 @@ def probe_edge_gpu_process(procs: list[dict] | None = None) -> dict:
     }
 
 
-def query_ccd_hdr_targets_and_virtual_outputs() -> tuple[list[dict], dict]:
+def query_ccd_hdr_targets_and_virtual_outputs(
+    include_vdisp_setupapi: bool = True,
+) -> tuple[list[dict], dict]:
     """
     Queries active Windows CCD paths (`QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS)`) for monitor
     HDR10 capabilities/state (`DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO`) and virtual display output
-    attachment (`attached_desktop_outputs`, `< 3 ms` total).
+    attachment (`attached_desktop_outputs`, `< 0.3 ms` pure CCD check when `include_vdisp_setupapi=False`).
     """
     targets: list[dict] = []
     virt_ccd_outputs = 0
@@ -1951,7 +1986,18 @@ def query_ccd_hdr_targets_and_virtual_outputs() -> tuple[list[dict], dict]:
             }
         )
 
-    enabled_virt_count, attached_virt_outputs = _get_cached_vdisp_counts(virt_ccd_outputs)
+    if include_vdisp_setupapi:
+        enabled_virt_count, attached_virt_outputs = _get_cached_vdisp_counts(virt_ccd_outputs)
+    else:
+        with _VDISP_CACHE_LOCK:
+            if _VDISP_CACHE_STATE["ts"] > 0.0:
+                enabled_virt_count = max(virt_ccd_outputs, int(_VDISP_CACHE_STATE["enabled_count"]))
+                attached_virt_outputs = max(
+                    virt_ccd_outputs, int(_VDISP_CACHE_STATE["attached_desktop_outputs"])
+                )
+            else:
+                enabled_virt_count = virt_ccd_outputs
+                attached_virt_outputs = virt_ccd_outputs
 
     return targets, {
         "enabled_count": int(enabled_virt_count),
@@ -2001,7 +2047,7 @@ def set_windows_hdr_state(enable: bool | None = None, toggle: bool = False) -> d
     global _LAST_HDR_TOGGLE_TS
     t0 = time.perf_counter()
     with _HDR_TOGGLE_LOCK:
-        targets, _ = query_ccd_hdr_targets_and_virtual_outputs()
+        targets, _ = query_ccd_hdr_targets_and_virtual_outputs(include_vdisp_setupapi=False)
         hdr_targets = [t for t in targets if t["hdr_supported"] and not t["is_virtual_bus"]]
         if not hdr_targets:
             hdr_targets = [t for t in targets if t["hdr_supported"]]
@@ -2054,7 +2100,7 @@ def set_windows_hdr_state(enable: bool | None = None, toggle: bool = False) -> d
         time.sleep(0.25)
         gpu_after = probe_edge_gpu_process()
         _DAEMON_GPU_STATE_REF[0] = gpu_after
-        targets_after, _ = query_ccd_hdr_targets_and_virtual_outputs()
+        targets_after, _ = query_ccd_hdr_targets_and_virtual_outputs(include_vdisp_setupapi=False)
         prim_after = _select_primary_display_target(targets_after) or primary
         actual_hdr = bool(prim_after["hdr_enabled"])
         return {
@@ -2162,12 +2208,13 @@ def restart_edge_with_gpu_recovery(
         profile_dir = "Default"
         for p in procs_before:
             cmd = p.get("cmdline") or ""
-            m_prof = re.search(r'--profile-directory=(?:"([^"]+)"|([^\s"]+))', cmd)
-            if m_prof:
-                cand_prof = (m_prof.group(1) or m_prof.group(2) or "").strip()
-                if cand_prof and re.match(r"^[A-Za-z0-9 _.\-]+$", cand_prof):
-                    profile_dir = cand_prof
-                    break
+            if "--profile-directory=" in cmd:
+                m_prof = _EDGE_PROFILE_DIR_RE.search(cmd)
+                if m_prof:
+                    cand_prof = (m_prof.group(1) or m_prof.group(2) or "").strip()
+                    if cand_prof and re.match(r"^[A-Za-z0-9 _.\-]+$", cand_prof):
+                        profile_dir = cand_prof
+                        break
 
         if dry_run:
             return {
@@ -2421,6 +2468,7 @@ class HdrLeaseManager:
         prewatch_ttl_sec: float = DEFAULT_PREWATCH_TTL_SEC,
         heartbeat_ttl_sec: float = DEFAULT_ACTIVE_HEARTBEAT_TTL_SEC,
         sdr_override_grace_sec: float = DEFAULT_SDR_OVERRIDE_GRACE_SEC,
+        persist_prefs: bool | None = None,
     ):
         self._lock = threading.RLock()
         self._hdr_setter = hdr_setter
@@ -2432,7 +2480,21 @@ class HdrLeaseManager:
         self._sessions: dict[str, dict] = {}
         self._grace_deadline: float | None = None
         self._grace_reason: str = ""
-        self._prefs = load_companion_prefs()
+        self._persist_prefs = (hdr_setter is None) if persist_prefs is None else bool(persist_prefs)
+        if self._persist_prefs:
+            self._prefs = load_companion_prefs()
+        else:
+            self._prefs = {
+                "auto_restore_sdr": True,
+                "hotkey_enabled": True,
+                "desktop_notify_hdr": True,
+            }
+
+    def _evict_manual_tray_placeholders(self) -> None:
+        for k in list(self._sessions.keys()):
+            s = self._sessions[k]
+            if k == "manual_tray" or s.get("platform") == "manual_tray":
+                self._sessions.pop(k, None)
 
     def set_hdr_callback(self, fn) -> None:
         with self._lock:
@@ -2446,7 +2508,8 @@ class HdrLeaseManager:
         with self._lock:
             if key in ("auto_restore_sdr", "hotkey_enabled", "desktop_notify_hdr"):
                 self._prefs[key] = bool(val)
-                save_companion_prefs(self._prefs)
+                if self._persist_prefs:
+                    save_companion_prefs(self._prefs)
                 if key == "auto_restore_sdr" and not val:
                     self._grace_deadline = None
             return dict(self._prefs)
@@ -2464,6 +2527,8 @@ class HdrLeaseManager:
         plat = (platform or "manual").strip()[:32] or "manual"
         with self._lock:
             self._active = True
+            if sid != "manual_tray" and plat != "manual_tray":
+                self._evict_manual_tray_placeholders()
             self._sessions[sid] = {
                 "session_id": sid,
                 "platform": plat,
@@ -2502,6 +2567,8 @@ class HdrLeaseManager:
                 return self.snapshot(now_mono=now)
 
             if self._active:
+                if sid != "manual_tray" and plat != "manual_tray":
+                    self._evict_manual_tray_placeholders()
                 prev = self._sessions.get(sid)
                 self._sessions[sid] = {
                     "session_id": sid,
@@ -2912,6 +2979,8 @@ class DesktopMediaWatcher:
         self._lease_mgr = lease_mgr
         self._lock = threading.Lock()
         self._notified_keys: set[tuple[int, str]] = set()
+        # Per-PID cache: pid -> {"pid", "exe", "cmdline", "last_fpath", "last_wtitle", "cached_hdr_info"}
+        self._player_cache: dict[int, dict] = {}
         self._last_state: dict = {
             "active_player_pid": None,
             "active_player_exe": "",
@@ -2964,8 +3033,29 @@ class DesktopMediaWatcher:
             elif exe_low in _SDR_CLIENT_EXES:
                 sdr_procs.append((pid, exe_low))
 
-        live_watch_pids = {p[0] for p in player_procs} | {p[0] for p in sdr_procs}
-        self._notified_keys = {k for k in self._notified_keys if k[0] in live_watch_pids}
+        if not player_procs and not sdr_procs:
+            if self._notified_keys:
+                self._notified_keys.clear()
+            if self._player_cache:
+                self._player_cache.clear()
+            idle_state = {
+                "active_player_pid": None,
+                "active_player_exe": "",
+                "media_label": "",
+                "is_hdr_media": False,
+                "hdr_format": "SDR",
+                "sdr_client_foreground": "",
+            }
+            with self._lock:
+                self._last_state = idle_state
+            return idle_state
+
+        live_player_pids = {p[0] for p in player_procs}
+        live_watch_pids = live_player_pids | {p[0] for p in sdr_procs}
+        if self._notified_keys:
+            self._notified_keys = {k for k in self._notified_keys if k[0] in live_watch_pids}
+        for cached_pid in [k for k in self._player_cache if k not in live_player_pids]:
+            self._player_cache.pop(cached_pid, None)
 
         fg_pid = 0
         fg_hwnd = user32.GetForegroundWindow()
@@ -2984,19 +3074,54 @@ class DesktopMediaWatcher:
 
         best_player = None
         for ppid, pexe in player_procs:
-            cmdline = ""
-            h_lim = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, ppid)
-            if h_lim:
-                try:
-                    cmdline = get_process_command_line(h_lim)
-                finally:
-                    kernel32.CloseHandle(h_lim)
             wtitle = titles.get(ppid, "")
-            m_path = _MEDIA_PATH_ARG_RE.search(cmdline)
-            fpath = (m_path.group(1) or m_path.group(2)) if m_path else None
+            cached = self._player_cache.get(ppid)
+            if cached is not None and cached.get("exe") == pexe and (
+                cached.get("cmdline") or wtitle == cached.get("last_wtitle", "")
+            ):
+                cmdline = cached["cmdline"]
+                fpath = cached["last_fpath"]
+            else:
+                cmdline = ""
+                h_lim = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, ppid)
+                if h_lim:
+                    try:
+                        cmdline = get_process_command_line(h_lim)
+                    finally:
+                        kernel32.CloseHandle(h_lim)
+                m_path = _MEDIA_PATH_ARG_RE.search(cmdline)
+                fpath = (m_path.group(1) or m_path.group(2)) if m_path else None
+
             if not fpath and not wtitle:
+                self._player_cache[ppid] = {
+                    "pid": ppid,
+                    "exe": pexe,
+                    "cmdline": cmdline,
+                    "last_fpath": None,
+                    "last_wtitle": "",
+                    "cached_hdr_info": None,
+                }
                 continue
-            hdr_inf = sniff_media_file_hdr_info(fpath, title_hint=wtitle)
+
+            if (
+                cached is not None
+                and cached.get("exe") == pexe
+                and cached.get("cached_hdr_info") is not None
+                and cached.get("last_fpath") == fpath
+                and cached.get("last_wtitle") == wtitle
+            ):
+                hdr_inf = cached["cached_hdr_info"]
+            else:
+                hdr_inf = sniff_media_file_hdr_info(fpath, title_hint=wtitle)
+                self._player_cache[ppid] = {
+                    "pid": ppid,
+                    "exe": pexe,
+                    "cmdline": cmdline,
+                    "last_fpath": fpath,
+                    "last_wtitle": wtitle,
+                    "cached_hdr_info": hdr_inf,
+                }
+
             label = os.path.basename(fpath) if fpath else wtitle[:80]
             cand = {
                 "pid": ppid,
@@ -3191,6 +3316,8 @@ user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM,
 user32.DefWindowProcW.restype = ctypes.c_ssize_t
 user32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASSW)]
 user32.RegisterClassW.restype = wintypes.ATOM
+user32.UnregisterClassW.argtypes = [wintypes.LPCWSTR, wintypes.HINSTANCE]
+user32.UnregisterClassW.restype = wintypes.BOOL
 user32.CreateWindowExW.argtypes = [
     wintypes.DWORD,
     wintypes.LPCWSTR,
@@ -3296,6 +3423,8 @@ def _create_badge_hicon(bg_rgb: tuple[int, int, int], text2: str, accent_dot_rgb
     bits_ptr = ctypes.c_void_p()
     hbm_color = gdi32.CreateDIBSection(None, ctypes.byref(bmi), 0, ctypes.byref(bits_ptr), None, 0)
     if not hbm_color or not bits_ptr.value:
+        if hbm_color:
+            gdi32.DeleteObject(hbm_color)
         return 0
 
     pixels = (ctypes.c_uint32 * (w * h))()
@@ -3342,15 +3471,19 @@ def _create_badge_hicon(bg_rgb: tuple[int, int, int], text2: str, accent_dot_rgb
     ctypes.memmove(bits_ptr.value, ctypes.byref(pixels), ctypes.sizeof(pixels))
     mask_bytes = (ctypes.c_ubyte * ((w * h) // 8))()
     hbm_mask = gdi32.CreateBitmap(w, h, 1, 1, ctypes.byref(mask_bytes))
-    ii = ICONINFO()
-    ii.fIcon = True
-    ii.hbmMask = hbm_mask
-    ii.hbmColor = hbm_color
-    hicon = user32.CreateIconIndirect(ctypes.byref(ii))
-    if hbm_mask:
+    if not hbm_mask:
+        gdi32.DeleteObject(hbm_color)
+        return 0
+    try:
+        ii = ICONINFO()
+        ii.fIcon = True
+        ii.hbmMask = hbm_mask
+        ii.hbmColor = hbm_color
+        hicon = user32.CreateIconIndirect(ctypes.byref(ii))
+        return int(hicon or 0)
+    finally:
         gdi32.DeleteObject(hbm_mask)
-    gdi32.DeleteObject(hbm_color)
-    return int(hicon or 0)
+        gdi32.DeleteObject(hbm_color)
 
 
 def open_userscript_install_tabs(port: int = DEFAULT_HTTP_PORT) -> bool:
@@ -3392,6 +3525,7 @@ class CompanionSystemTray:
         self._balloon_lock = threading.Lock()
         self._wm_taskbar_created: int = 0
         self._hotkey_registered: bool = False
+        self._menu_open: bool = False
         self._wndproc_ref = WNDPROC(self._wnd_proc)
         self._thread: threading.Thread | None = None
 
@@ -3483,7 +3617,7 @@ class CompanionSystemTray:
 
     def _toggle_lease_hdr_async(self) -> None:
         def _worker():
-            targets, _ = query_ccd_hdr_targets_and_virtual_outputs()
+            targets, _ = query_ccd_hdr_targets_and_virtual_outputs(include_vdisp_setupapi=False)
             prim = _select_primary_display_target(targets)
             cur_hdr = bool(prim and prim["hdr_enabled"])
             if not cur_hdr:
@@ -3547,8 +3681,13 @@ class CompanionSystemTray:
         threading.Thread(target=_worker, daemon=True).start()
 
     def _show_context_menu(self) -> None:
+        if self._menu_open or not self._hwnd:
+            return
+        self._menu_open = True
+        cmd = 0
         hmenu = user32.CreatePopupMenu()
         if not hmenu:
+            self._menu_open = False
             return
         try:
             targets, vdisp = query_ccd_hdr_targets_and_virtual_outputs()
@@ -3634,10 +3773,13 @@ class CompanionSystemTray:
                 or 0
             )
             user32.PostMessageW(wintypes.HWND(self._hwnd), 0, 0, 0)
-            if cmd:
-                self._dispatch_menu_cmd(cmd)
         finally:
-            user32.DestroyMenu(hmenu)
+            try:
+                user32.DestroyMenu(hmenu)
+            finally:
+                self._menu_open = False
+        if cmd:
+            self._dispatch_menu_cmd(cmd)
 
     def _dispatch_menu_cmd(self, cmd: int) -> None:
         script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -3732,6 +3874,9 @@ class CompanionSystemTray:
         return int(user32.DefWindowProcW(hwnd, msg, wparam, lparam))
 
     def _run_ui_loop(self) -> None:
+        hinst = kernel32.GetModuleHandleW(None)
+        cls_name = f"Netflix4KCompanionTrayWnd_{os.getpid()}"
+        cls_registered = False
         try:
             self._icons["sdr"] = _create_badge_hicon((20, 118, 178), "4K")
             self._icons["hdr_lease"] = _create_badge_hicon((204, 122, 16), "HD", accent_dot_rgb=(64, 232, 128))
@@ -3739,16 +3884,28 @@ class CompanionSystemTray:
             self._icons["warn"] = _create_badge_hicon((64, 82, 104), "4K", accent_dot_rgb=(242, 64, 64))
 
             self._wm_taskbar_created = int(user32.RegisterWindowMessageW("TaskbarCreated") or 0)
-            hinst = kernel32.GetModuleHandleW(None)
-            cls_name = f"Netflix4KCompanionTrayWnd_{os.getpid()}"
 
             wc = WNDCLASSW()
             wc.lpfnWndProc = self._wndproc_ref
             wc.hInstance = wintypes.HINSTANCE(hinst)
             wc.lpszClassName = cls_name
-            user32.RegisterClassW(ctypes.byref(wc))
+            if user32.RegisterClassW(ctypes.byref(wc)):
+                cls_registered = True
 
-            hwnd = user32.CreateWindowExW(0, cls_name, "Netflix4KCompanionTray", 0, 0, 0, 0, 0, None, None, wintypes.HINSTANCE(hinst), None)
+            hwnd = user32.CreateWindowExW(
+                0,
+                cls_name,
+                "Netflix4KCompanionTray",
+                0,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                wintypes.HINSTANCE(hinst),
+                None,
+            )
             if not hwnd:
                 return
             self._hwnd = int(hwnd)
@@ -3762,6 +3919,26 @@ class CompanionSystemTray:
         except Exception as exc:
             print(f"[WARN] System tray thread exited cleanly: {exc}")
         finally:
+            if self._hwnd:
+                if self._hotkey_registered:
+                    try:
+                        user32.UnregisterHotKey(wintypes.HWND(self._hwnd), HOTKEY_ID_HDR_LEASE)
+                    except Exception:
+                        pass
+                    self._hotkey_registered = False
+                try:
+                    nid = NOTIFYICONDATAW()
+                    nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
+                    nid.hWnd = wintypes.HWND(self._hwnd)
+                    nid.uID = 1
+                    shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
+                except Exception:
+                    pass
+                try:
+                    user32.DestroyWindow(wintypes.HWND(self._hwnd))
+                except Exception:
+                    pass
+                self._hwnd = 0
             for hic in self._icons.values():
                 if hic:
                     try:
@@ -3769,6 +3946,11 @@ class CompanionSystemTray:
                     except Exception:
                         pass
             self._icons.clear()
+            if cls_registered:
+                try:
+                    user32.UnregisterClassW(cls_name, wintypes.HINSTANCE(hinst))
+                except Exception:
+                    pass
 
 
 class CompanionLoopbackHttpHandler(BaseHTTPRequestHandler):
@@ -3788,11 +3970,18 @@ class CompanionLoopbackHttpHandler(BaseHTTPRequestHandler):
     def handle(self) -> None:
         try:
             super().handle()
-        except (TimeoutError, ConnectionError, OSError):
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError, ConnectionError, TimeoutError, OSError):
             pass
 
     def log_message(self, format: str, *args) -> None:
         return
+
+    @staticmethod
+    def _clean_request_path(raw_path: str) -> str:
+        target = (raw_path or "").split("?", 1)[0].split("#", 1)[0]
+        if not target.startswith("/") or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in target):
+            return ""
+        return target
 
     def _send_json(self, status_code: int, obj: dict, include_cors: bool = False, cors_origin: str = "") -> None:
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -3802,13 +3991,15 @@ class CompanionLoopbackHttpHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            if self.close_connection:
+                self.send_header("Connection", "close")
             if include_cors:
                 self.send_header("Access-Control-Allow-Origin", allow_orig)
                 self.send_header("Vary", "Origin")
                 self.send_header("Access-Control-Allow-Private-Network", "true")
             self.end_headers()
             self.wfile.write(body)
-        except (BrokenPipeError, ConnectionError, TimeoutError, OSError):
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError, ConnectionError, TimeoutError, OSError):
             pass
 
     def _validate_security_gates(self, require_custom_header: bool = True) -> str | None:
@@ -3856,7 +4047,7 @@ class CompanionLoopbackHttpHandler(BaseHTTPRequestHandler):
             pass
 
     def _try_serve_top_level_userscript(self, path_clean: str) -> bool:
-        if not path_clean.startswith("/userscripts/"):
+        if path_clean != "/userscripts" and not path_clean.startswith("/userscripts/"):
             return False
         if self.client_address[0] != "127.0.0.1":
             self._send_json(403, {"ok": False, "error": "non_loopback_client"})
@@ -3866,17 +4057,25 @@ class CompanionLoopbackHttpHandler(BaseHTTPRequestHandler):
         if host_hdr != expected_host:
             self._send_json(403, {"ok": False, "error": "invalid_host"})
             return True
+        fname = path_clean[len("/userscripts/") :] if path_clean.startswith("/userscripts/") else ""
+        if (
+            not fname
+            or "/" in fname
+            or "\\" in fname
+            or ".." in fname
+            or "%" in fname
+            or fname not in SERVABLE_USERSCRIPTS
+        ):
+            self._send_json(404, {"ok": False, "error": "unknown_userscript"})
+            return True
         # Only serve on direct browser navigation / Tampermonkey internal fetch (no untrusted cross-site Origin)
         origin_hdr = (self.headers.get("Origin") or "").strip()
         if origin_hdr and not origin_hdr.startswith("chrome-extension://"):
             self._send_json(403, {"ok": False, "error": "cross_origin_userscript_blocked"})
             return True
-        fname = path_clean[len("/userscripts/") :]
-        if fname not in SERVABLE_USERSCRIPTS:
-            self._send_json(404, {"ok": False, "error": "unknown_userscript"})
-            return True
-        fpath = os.path.join(os.path.dirname(os.path.abspath(__file__)), fname)
-        if not os.path.isfile(fpath):
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        fpath = os.path.abspath(os.path.join(base_dir, fname))
+        if os.path.normcase(os.path.dirname(fpath)) != os.path.normcase(base_dir) or not os.path.isfile(fpath):
             self._send_json(404, {"ok": False, "error": "userscript_missing_on_disk"})
             return True
         try:
@@ -3888,12 +4087,99 @@ class CompanionLoopbackHttpHandler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(raw_js)
-        except OSError:
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError, ConnectionError, TimeoutError, OSError):
             pass
         return True
 
+    def _read_bounded_request_body(self, max_bytes: int = 2048) -> tuple[bytes | None, str | None]:
+        te_hdr = (self.headers.get("Transfer-Encoding") or "").strip().lower()
+        if te_hdr:
+            if te_hdr != "chunked":
+                self.close_connection = True
+                return None, "unsupported_transfer_encoding"
+            out = bytearray()
+            while True:
+                line = self.rfile.readline(128)
+                if not line or not line.endswith(b"\n"):
+                    self.close_connection = True
+                    return None, "invalid_chunked_encoding"
+                size_token = line.split(b";", 1)[0].strip()
+                if not size_token:
+                    self.close_connection = True
+                    return None, "invalid_chunked_encoding"
+                try:
+                    chunk_sz = int(size_token, 16)
+                except ValueError:
+                    self.close_connection = True
+                    return None, "invalid_chunked_encoding"
+                if chunk_sz < 0:
+                    self.close_connection = True
+                    return None, "invalid_chunked_encoding"
+                if chunk_sz == 0:
+                    # Consume trailing CRLF (or trailer headers up to blank line)
+                    for _ in range(16):
+                        tr = self.rfile.readline(256)
+                        if not tr or tr in (b"\r\n", b"\n"):
+                            break
+                    return (bytes(out) if out else b"{}"), None
+                if len(out) + chunk_sz > max_bytes:
+                    self.close_connection = True
+                    return None, "invalid_body_length"
+                rem = chunk_sz
+                while rem > 0:
+                    part = self.rfile.read(rem)
+                    if not part:
+                        self.close_connection = True
+                        return None, "incomplete_body"
+                    out.extend(part)
+                    rem -= len(part)
+                crlf = self.rfile.read(2)
+                if crlf != b"\r\n":
+                    self.close_connection = True
+                    return None, "invalid_chunked_encoding"
+
+        raw_cl = self.headers.get("Content-Length")
+        if raw_cl is None or not raw_cl.strip():
+            return b"{}", None
+        try:
+            content_len = int(raw_cl.strip())
+        except ValueError:
+            self.close_connection = True
+            return None, "invalid_body_length"
+        if content_len < 0 or content_len > max_bytes:
+            self.close_connection = True
+            # Drain small excess payloads (<= 64 KB) so Windows Winsock sends clean FIN instead of RST
+            if max_bytes < content_len <= 65536:
+                rem_drain = content_len
+                try:
+                    while rem_drain > 0:
+                        dropped = self.rfile.read(min(4096, rem_drain))
+                        if not dropped:
+                            break
+                        rem_drain -= len(dropped)
+                except (ConnectionError, TimeoutError, OSError):
+                    pass
+            return None, "invalid_body_length"
+        if content_len == 0:
+            return b"{}", None
+
+        buf = bytearray()
+        rem = content_len
+        while rem > 0:
+            chunk = self.rfile.read(rem)
+            if not chunk:
+                self.close_connection = True
+                return None, "incomplete_body"
+            buf.extend(chunk)
+            rem -= len(chunk)
+        return bytes(buf), None
+
     def do_GET(self) -> None:
-        path_clean = self.path.split("?", 1)[0]
+        path_clean = self._clean_request_path(self.path)
+        if not path_clean:
+            self.close_connection = True
+            self._send_json(400, {"ok": False, "error": "invalid_path"})
+            return
         if self._try_serve_top_level_userscript(path_clean):
             return
         origin_hdr = self._validate_security_gates(require_custom_header=True)
@@ -3906,21 +4192,17 @@ class CompanionLoopbackHttpHandler(BaseHTTPRequestHandler):
         self._send_json(200, payload, include_cors=True, cors_origin=origin_hdr)
 
     def do_POST(self) -> None:
+        path_clean = self._clean_request_path(self.path)
         origin_hdr = self._validate_security_gates(require_custom_header=True)
         if not origin_hdr:
             return
-        path_clean = self.path.split("?", 1)[0]
         if path_clean not in ("/hdr", "/hdr/toggle", "/hdr/lease", "/restart-edge"):
             self._send_json(404, {"ok": False, "error": "not_found"}, include_cors=True, cors_origin=origin_hdr)
             return
-        try:
-            content_len = int(self.headers.get("Content-Length") or "0")
-        except ValueError:
-            content_len = 0
-        if content_len < 0 or content_len > 2048:
-            self._send_json(400, {"ok": False, "error": "invalid_body_length"}, include_cors=True, cors_origin=origin_hdr)
+        raw_body, body_err = self._read_bounded_request_body(max_bytes=2048)
+        if body_err is not None or raw_body is None:
+            self._send_json(400, {"ok": False, "error": body_err or "invalid_body_length"}, include_cors=True, cors_origin=origin_hdr)
             return
-        raw_body = self.rfile.read(content_len) if content_len > 0 else b"{}"
         try:
             req_json = json.loads(raw_body.decode("utf-8")) if raw_body else {}
         except Exception:
@@ -3990,14 +4272,21 @@ class CompanionLoopbackHttpHandler(BaseHTTPRequestHandler):
 class BoundedLoopbackHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     block_on_close = False
+    request_queue_size = 64
 
     def __init__(self, server_address, RequestHandlerClass):
         super().__init__(server_address, RequestHandlerClass)
         self._conn_sem = threading.BoundedSemaphore(16)
 
+    def handle_error(self, request, client_address) -> None:
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionAbortedError, ConnectionResetError, BrokenPipeError, ConnectionError, TimeoutError, OSError)):
+            return
+        super().handle_error(request, client_address)
+
     def process_request(self, request, client_address) -> None:
-        if not self._conn_sem.acquire(blocking=False):
-            self.close_request(request)
+        if not self._conn_sem.acquire(timeout=2.0):
+            self.shutdown_request(request)
             return
         try:
             super().process_request(request, client_address)
@@ -4610,6 +4899,45 @@ def run_self_test(delay_ms: int = DEFAULT_DELAY_MS) -> int:
             res_restored = lm_test.tick(current_hdr_enabled=True, now_mono=130.5)
             assert res_restored is not None and mock_hdr_state[0] is False and lm_test.snapshot()["active"] is False
 
+            # Manual tray placeholder takeover by web session -> web release MUST drop sessions to 0 & auto-restore SDR
+            mock_hdr_state[0] = True
+            lm_test.acquire("manual_tray", platform="manual_tray", pre_watch=True, now_mono=200.0)
+            assert lm_test.snapshot(now_mono=200.5)["session_count"] == 1
+            lm_test.heartbeat("web:netflix:watch99", platform="netflix", content_range="hdr", active=True, now_mono=202.0)
+            snap_takeover = lm_test.snapshot(now_mono=202.0)
+            assert snap_takeover["session_count"] == 1 and snap_takeover["platforms"] == ["netflix"]
+            lm_test.release("web:netflix:watch99", reason="leave_watch", now_mono=205.0)
+            assert lm_test.snapshot(now_mono=205.0)["session_count"] == 0
+            res_tray_restored = lm_test.tick(current_hdr_enabled=True, now_mono=215.5)
+            assert res_tray_restored is not None and mock_hdr_state[0] is False
+
+            # Path traversal (/userscripts/..) -> 404 & oversized payload (>2048B) -> 400
+            st_trav, _, _ = _http_call("GET", "/userscripts/..", {})
+            assert st_trav == 404, f"Expected 404 on /userscripts/.., got {st_trav}"
+            st_big, _, _ = _http_call(
+                "POST",
+                "/hdr/lease",
+                {"Origin": ALLOWED_NETFLIX_ORIGIN, "X-Netflix-4K-Companion": "v3", "Content-Type": "application/json"},
+                b'{"pad":"' + (b"A" * 2200) + b'"}',
+            )
+            assert st_big == 400, f"Expected 400 on oversized POST >2048B, got {st_big}"
+
+            # GDI & USER handle leak gate: 100 _create_badge_hicon + DestroyIcon cycles -> exact 0 handle delta
+            h_cur_proc = kernel32.GetCurrentProcess()
+            w_icon = _create_badge_hicon((20, 118, 178), "4K", accent_dot_rgb=(64, 232, 128))
+            assert w_icon != 0 and bool(user32.DestroyIcon(wintypes.HICON(w_icon)))
+            gdi_before = int(user32.GetGuiResources(h_cur_proc, 0))
+            usr_before = int(user32.GetGuiResources(h_cur_proc, 1))
+            for idx_ic in range(100):
+                hic = _create_badge_hicon((20, 118, 178), "4K" if (idx_ic & 1) == 0 else "HD", accent_dot_rgb=(64, 232, 128))
+                assert hic != 0
+                assert bool(user32.DestroyIcon(wintypes.HICON(hic)))
+            gdi_after = int(user32.GetGuiResources(h_cur_proc, 0))
+            usr_after = int(user32.GetGuiResources(h_cur_proc, 1))
+            assert gdi_after == gdi_before and usr_after == usr_before, (
+                f"GDI/USER handle leak detected: GDI {gdi_before}->{gdi_after}, USER {usr_before}->{usr_after}"
+            )
+
             # Synthetic MKV PQ=16 & MP4 colr nclx PQ=16 sniffer verification
             mkv_pq = b"\x1A\x45\xDF\xA3\x84\x42\x86\x81\x01" + b"\x18\x53\x80\x67\x90" + b"\x16\x54\xAE\x6B\x8B" + b"\xAE\x89\xE0\x87\x55\xB0\x84\x55\xBA\x81\x10"
             colr_b = struct.pack(">I4s4sHHH", 18, b"colr", b"nclx", 9, 16, 9)
@@ -5036,11 +5364,14 @@ def run_daemon(
                 for nr_pid, (nr_role, nr_cmd) in non_renderer_pids.items():
                     if nr_role == "GPU_PROCESS_SKIPPED":
                         gpu_pid_live = nr_pid
-                        if "--use-gl=disabled" in nr_cmd or re.search(r"(?:^|\s)--disable-gpu(?:\s|$)", nr_cmd):
+                        if "--use-gl=disabled" in nr_cmd or (
+                            "--disable-gpu" in nr_cmd and _EDGE_DISABLE_GPU_RE.search(nr_cmd)
+                        ):
                             gl_dis_live = True
-                        m_cr = re.search(r"--gpu-recent-crash-count=(\d+)", nr_cmd)
-                        if m_cr:
-                            crash_cnt_live = max(crash_cnt_live, int(m_cr.group(1)))
+                        if "--gpu-recent-crash-count=" in nr_cmd:
+                            m_cr = _EDGE_CRASH_COUNT_RE.search(nr_cmd)
+                            if m_cr:
+                                crash_cnt_live = max(crash_cnt_live, int(m_cr.group(1)))
                     elif nr_role in ("BROWSER_ROOT_SKIPPED", "BROWSER_SKIPPED"):
                         if browser_pid_live is None or "--disable-gpu-process-crash-limit" in nr_cmd:
                             browser_pid_live = nr_pid
@@ -5060,7 +5391,9 @@ def run_daemon(
                 housekeep_counter += 1
                 if housekeep_counter >= max(1, int(2.0 / poll_sec)):
                     housekeep_counter = 0
-                    targets_hk, _ = query_ccd_hdr_targets_and_virtual_outputs()
+                    targets_hk, _ = query_ccd_hdr_targets_and_virtual_outputs(
+                        include_vdisp_setupapi=False
+                    )
                     prim_hk = _select_primary_display_target(targets_hk)
                     cur_hdr_hk = bool(prim_hk and prim_hk["hdr_enabled"])
                     _GLOBAL_DESKTOP_WATCHER.poll(
