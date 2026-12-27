@@ -92,7 +92,7 @@ _RE_LIVE_RES_ASCII = re.compile(
     rb"LIVE:(\d{3,4}x\d{3,4}(?:@[0-9.]+)?(?:\[[A-Za-z0-9_:\-]+\])?)"
 )
 _RE_PLAYER_ERR_ASCII = re.compile(
-    rb"\[PlayerError\s+#([A-Za-z0-9\-]+)\][^\x00\r\n]{0,320}"
+    rb"\[PlayerError\s+#([A-Za-z0-9\-]+)\][^\x00\r\n]{0,900}"
 )
 # Require canonical Cadmium error code pattern right after `ERR:CADMIUM:` (zero false positive on source code)
 _RE_CADMIUM_ERR_ASCII = re.compile(
@@ -115,6 +115,11 @@ _UTF16_ERR_CADMIUM = "ERR:CADMIUM:".encode("utf-16le")
 _UTF16_VID_DOM_FALSE = '"videoElementInDom":false'.encode("utf-16le")
 _UTF16_LIVE_PREFIX = "LIVE:".encode("utf-16le")
 _UTF16_HUD_PIPE = " | ".encode("utf-16le")
+_UTF8_COMING_SOON_TC = "尚無法即時觀賞".encode("utf-8")
+_UTF8_COMING_SOON_SC = "尚无法即时观赏".encode("utf-8")
+_UTF16_BILLBOARD_LIC = "billboard-licensed".encode("utf-16le")
+_UTF16_COMING_SOON_TC = "尚無法即時觀賞".encode("utf-16le")
+_UTF16_COMING_SOON_SC = "尚无法即时观赏".encode("utf-16le")
 
 
 def _extract_userscript_disk_meta(filename: str) -> dict:
@@ -245,7 +250,7 @@ def verify_layer1_daemon_tray_and_loopback(port: int = companion.DEFAULT_HTTP_PO
         "daemon_pids": daemon_pids,
         "scheduled_task_exists": sched_exists,
         "scheduled_task_pt0s": pt0s_ok,
-        "autorun_configured": bool(daemon_info.get("autorun_target_exists")),
+        "autorun_configured": bool(daemon_info.get("autorun_ok")),
         "tray_windows": tray_hwnds,
         "tray_hwnd_alive": any_tray_alive,
         "http_status_online": status_ok,
@@ -372,11 +377,12 @@ def scan_single_renderer_private_ram(pid: int) -> dict:
     hud_logs: list[str] = []
     live_streams: set[str] = set()
     markers_found: set[str] = set()
-    player_errors: set[str] = set()
+    raw_player_errors: set[str] = set()
     cadmium_errors: set[str] = set()
     medialog_errors: set[str] = set()
     watch_urls: set[str] = set()
     video_element_not_in_dom = False
+    has_billboard_coming_soon = False
     bytes_scanned = 0
 
     mbi = companion.MEMORY_BASIC_INFORMATION()
@@ -401,8 +407,8 @@ def scan_single_renderer_private_ram(pid: int) -> dict:
                 hud_logs.append(snap)
         for m_l in re.finditer(r"LIVE:(\d{3,4}x\d{3,4}(?:@[0-9.]+)?(?:\[[A-Za-z0-9_:\-]+\])?)", txt):
             live_streams.add("LIVE:" + m_l.group(1))
-        for m_pe in re.finditer(r"\[PlayerError\s+#([A-Za-z0-9\-]+)\][^\x00\r\n]{0,240}", txt):
-            player_errors.add(m_pe.group(0).strip()[:220])
+        for m_pe in re.finditer(r"\[PlayerError\s+#([A-Za-z0-9\-]+)\][^\x00\r\n]{0,900}", txt):
+            raw_player_errors.add(m_pe.group(0).strip())
         for m_ce in re.finditer(r"ERR:CADMIUM:([EDMWU]\d{2,4}(?:-\d{4}(?:-[0-9A-Fa-f]{8})?)?)", txt):
             cadmium_errors.add(m_ce.group(1))
         if re.search(r'"videoElementInDom"\s*:\s*false', txt):
@@ -477,7 +483,17 @@ def scan_single_renderer_private_ram(pid: int) -> dict:
 
                     if b"[PlayerError" in raw:
                         for mpe in _RE_PLAYER_ERR_ASCII.finditer(raw):
-                            player_errors.add(mpe.group(0).decode("utf-8", errors="ignore").strip()[:220])
+                            raw_player_errors.add(mpe.group(0).decode("utf-8", errors="ignore").strip())
+
+                    if (
+                        b"billboard-licensed" in raw
+                        or _UTF8_COMING_SOON_TC in raw
+                        or _UTF8_COMING_SOON_SC in raw
+                        or _UTF16_BILLBOARD_LIC in raw
+                        or _UTF16_COMING_SOON_TC in raw
+                        or _UTF16_COMING_SOON_SC in raw
+                    ):
+                        has_billboard_coming_soon = True
 
                     if b"ERR:CADMIUM:" in raw:
                         for mce in _RE_CADMIUM_ERR_ASCII.finditer(raw):
@@ -499,9 +515,10 @@ def scan_single_renderer_private_ram(pid: int) -> dict:
                     if _UTF16_DIAG_PILL in raw:
                         markers_found.add("nf4k-sl3000-diag-pill")
                     for u16_needle in (_UTF16_HUD_PIPE, _UTF16_PLAYER_ERR, _UTF16_ERR_CADMIUM, _UTF16_VID_DOM_FALSE, _UTF16_LIVE_PREFIX):
+                        fwd_len = 1600 if u16_needle == _UTF16_PLAYER_ERR else 480
                         pos = raw.find(u16_needle)
                         while pos != -1:
-                            win_txt = _decode_utf16_window(raw, pos, back_bytes=32, fwd_bytes=480)
+                            win_txt = _decode_utf16_window(raw, pos, back_bytes=32, fwd_bytes=fwd_len)
                             if win_txt:
                                 _inspect_ascii_text_snippet(win_txt)
                             pos = raw.find(u16_needle, pos + len(u16_needle))
@@ -511,12 +528,37 @@ def scan_single_renderer_private_ram(pid: int) -> dict:
     finally:
         companion.kernel32.CloseHandle(h_proc)
 
+    # Separate benign `/browse` upcoming-title billboard notices (`[PlayerError #E100]` with `"uiLabel":"billboard-licensed"`
+    # / `"尚無法即時觀賞"`, `cadmium=[]`, and `videoElementInDom_false=False`) from real `/watch` playback errors.
+    has_watch_url = any("/watch/" in u for u in watch_urls)
+    player_errors: set[str] = set()
+    browse_billboard_notes: set[str] = set()
+    for pe_full in raw_player_errors:
+        is_e100 = bool(re.match(r"^\[PlayerError\s+#E100\]", pe_full, flags=re.IGNORECASE))
+        inline_billboard = (
+            "billboard-licensed" in pe_full
+            or "尚無法即時觀賞" in pe_full
+            or "尚无法即时观赏" in pe_full
+        )
+        browse_only_billboard = bool(has_billboard_coming_soon and not has_watch_url)
+        if (
+            is_e100
+            and not cadmium_errors
+            and not video_element_not_in_dom
+            and not medialog_errors
+            and (inline_billboard or browse_only_billboard)
+        ):
+            browse_billboard_notes.add(pe_full[:220])
+        else:
+            player_errors.add(pe_full[:220])
+
     # Distinguish an ACTUAL active Netflix tab/PWA (which executes HUD runtime logs `vX.Y.Z | ...` or holds
     # `www.netflix.com/(watch|browse)` / Cadmium PlayerError state) from a Tampermonkey script-diff tab that merely
     # displays `.user.js` source text containing `"nf4k-sl3000-diag-pill"`.
     is_netflix_session = bool(
         hud_versions
         or player_errors
+        or browse_billboard_notes
         or cadmium_errors
         or live_streams
         or (watch_urls and ("nf4k-sl3000-diag-pill" in markers_found or "MKSA3000_OK" in markers_found))
@@ -536,6 +578,7 @@ def scan_single_renderer_private_ram(pid: int) -> dict:
         "markers": sorted(markers_found),
         "live_streams": sorted(live_streams),
         "hud_log_samples": hud_logs[:3],
+        "browse_billboard_notes": sorted(browse_billboard_notes),
         "errors": {
             "player_errors": sorted(player_errors),
             "cadmium_error_codes": sorted(cadmium_errors),
@@ -678,6 +721,11 @@ def run_live_verification(require_updated_ram: bool = False, probe_json: bool = 
                 )
                 if sess["hud_log_samples"]:
                     print(f"      HUD Runtime Log   : {sess['hud_log_samples'][0][:180]}")
+                if sess.get("browse_billboard_notes"):
+                    print(
+                        f"      Browse Note       : benign /browse upcoming-title billboard notice "
+                        f"({len(sess['browse_billboard_notes'])} ignored)"
+                    )
                 if has_err:
                     print(
                         f"      Forensic Errors   : cadmium={errs['cadmium_error_codes']} "
