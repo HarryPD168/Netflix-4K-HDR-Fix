@@ -20,7 +20,7 @@ post-deployment auditor inspecting the actual Windows 10/11 workstation and runn
      - Scans committed `MEM_PRIVATE` `PAGE_READWRITE` regions of live `RENDERER_WEB` PIDs for active
        Netflix sessions (`nf4k-sl3000-diag-pill`, `MKSA3000_OK`, `SL3000_OK`, `GATE:MOOF`, `LIVE:3840x2160`,
        `MediaFoundationRenderer`, `kPlaying`).
-     - Extracts exact active Userscript version(s) in live Edge RAM (`v3.1.0` vs stale `v3.0.x`)
+     - Extracts exact active Userscript version(s) in live Edge RAM (`v3.1.1` vs stale `v3.1.0` / `v3.0.x`)
        and scans for live playback failure signatures (`[PlayerError #...]`, `ERR:CADMIUM:<CODE>`,
        `"videoElementInDom":false`, `"error":"kOnPlaybackError"`).
      - Fails closed (`exit 2`) when `--require-updated-ram` is specified and any stale userscript version
@@ -640,7 +640,7 @@ def run_live_verification(require_updated_ram: bool = False, probe_json: bool = 
     layer2 = verify_layer2_edge_renderers_and_isolation()
 
     nf_disk_ver = (
-        layer1["userscripts"].get("Netflix_Win10_4K_HDR_Fix.user.js", {}).get("disk_version") or "3.1.0"
+        layer1["userscripts"].get("Netflix_Win10_4K_HDR_Fix.user.js", {}).get("disk_version") or "3.1.1"
     )
     layer3 = verify_layer3_live_netflix_ram(layer2["web_renderers"], expected_nf_version=nf_disk_ver)
 

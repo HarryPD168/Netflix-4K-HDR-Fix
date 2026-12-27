@@ -1650,7 +1650,7 @@ def action_install_userscripts() -> int:
     if ok:
         print(
             "  [已打开] 已在 Microsoft Edge 打开以下 2 个油猴脚本安装/更新标签页：\n"
-            "    1. Netflix_Win10_4K_HDR_Fix.user.js (v3.1.0 — Netflix 4K HDR10 + Atmos + 纯鼠标一键切 HDR / 看完自动回 SDR)\n"
+            "    1. Netflix_Win10_4K_HDR_Fix.user.js (v3.1.1 — Netflix 4K HDR10 + Atmos + HDCP 2.2 切屏握手防 E100 / 看完自动回 SDR)\n"
             "    2. Streaming_HDR_Assistant.user.js  (v1.1.0 — YouTube / B站 / 腾讯 / 夸克 跨平台一键 HDR 助手)\n"
             "  请在弹出的 Tampermonkey 页面点击「安装 / 更新」（如先前装过旧版 v2.x 脚本，可在扩展面板将其关闭或删除）。"
         )
@@ -1793,7 +1793,7 @@ def run_interactive_menu(no_elevate: bool = False) -> int:
         print("  [4] 重启 / 升级后台守护与系统托盘     (PT0S 永不限时任务 + 托盘图标 + 退出自动回 SDR)")
         print("  [5] 一键切换系统 HDR10 / SDR 模式     (零弹窗直切显示器 HDR 状态)")
         print("  [6] 一键重启 Netflix / Edge 恢复 4K   (解除 GPU 崩溃降级并开启防降级锁，免地址栏)")
-        print("  [7] 一键安装 / 更新浏览器双油猴脚本   (Netflix SL3000 v3.1.0 + 跨平台 HDR 助手 v1.1.0)")
+        print("  [7] 一键安装 / 更新浏览器双油猴脚本   (Netflix SL3000 v3.1.1 + 跨平台 HDR 助手 v1.1.0)")
         print("  [8] 运行全栈离线回归自检 (--test)     (验证机器码/RVA/HDR租约/容器嗅探/脱敏与打包门禁)")
         print(
             f"  [9] 切换「看 HDR 片全自动开 HDR」     (当前: {'开启 — 遇HDR片自动切屏' if auto_on else '关闭[默认] — 不自动闪黑，提供鼠标一键切HDR按钮'})"

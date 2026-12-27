@@ -5,15 +5,17 @@
  * Headless Node.js `vm` Functional, Security & Hot-Path Performance Harness
  * =========================================================================
  * Executes deterministic, zero-network, virtual-clock behavioral & performance gates for:
- *   - Gate  9: `Netflix_Win10_4K_HDR_Fix.user.js` (`v3.1.0`) — Smart Autopilot, Sticky-Force-SDR Purge, Zero-F5 Reload & Mouse Pills
+ *   - Gate  9: `Netflix_Win10_4K_HDR_Fix.user.js` (`v3.1.1`) — Smart Autopilot, Sticky-Force-SDR Purge, Zero-F5 Reload & Mouse Pills
  *   - Gate 10: `Streaming_HDR_Assistant.user.js` (`v1.1.0`) — Smart Autopilot, Shorts Exclusion, Mouse Pills & Zero-Clone Fetch
  *   - Gate 12: Slow-CDN >3.5s 4K UHD Startup Chaos & Preroll-Stage Orphan Eviction Gate (`D7353-5101` Guard)
+ *   - Gate 13: DisplayPort `HDR<->SDR` HDCP 2.2 Re-Authentication Barrier & Transient-HDCP `E100` Self-Heal (`D7111-1331` Guard)
  *
  * Usage:
  *   node tests/js_harness_runner.js --gate=all [--json]
  *   node tests/js_harness_runner.js --gate=9 [--json]
  *   node tests/js_harness_runner.js --gate=10 [--json]
  *   node tests/js_harness_runner.js --gate=12 [--json]
+ *   node tests/js_harness_runner.js --gate=13 [--json]
  */
 
 const assert = require("assert");
@@ -616,8 +618,13 @@ function createBrowserSandbox(options) {
 
     let currentUrl = new URL(opts.initialUrl || "https://www.netflix.com/watch/81000001");
     const reloadHistory = [];
+    const reloadEvents = [];
     const replaceHistory = [];
     const companionCalls = [];
+    let hdcp22Ready = opts.initialHdcp22Ready !== false;
+    let hdr10FeatureReady = opts.initialHdr10FeatureReady !== false;
+    const msWithFeaturesCalls = [];
+    let onPostHdrSwitch = typeof opts.onPostHdrSwitch === "function" ? opts.onPostHdrSwitch : null;
 
     const companionState = {
         online: opts.companionOnline !== false,
@@ -733,6 +740,7 @@ function createBrowserSandbox(options) {
         },
         reload() {
             reloadHistory.push(currentUrl.toString());
+            reloadEvents.push({ url: currentUrl.toString(), ts: virtualNowMs });
             // Browser reload fires pagehide + beforeunload prior to unloading document
             dispatchWindowEvent("pagehide", { persisted: false });
             dispatchWindowEvent("beforeunload", {});
@@ -865,6 +873,9 @@ function createBrowserSandbox(options) {
                         ? parsedBody.enable
                         : !companionState.hdrEnabled;
                 setHdrDisplayState(want, false);
+                if (typeof onPostHdrSwitch === "function") {
+                    onPostHdrSwitch(want, virtualNowMs);
+                }
                 if (want && parsedBody && parsedBody.acquire_lease) {
                     companionState.leaseActive = true;
                     companionState.leaseSessionCount = 1;
@@ -882,6 +893,8 @@ function createBrowserSandbox(options) {
                         ok: true,
                         changed: true,
                         hdr_enabled: companionState.hdrEnabled,
+                        hdcp22_settled: true,
+                        hdcp_settle_ms: 0,
                         monitor_name: "Generic4KHDRMonitor",
                         edge_gpu: { running: true, gl_disabled: false },
                         hdr_lease: buildLeaseSnap(),
@@ -1203,8 +1216,26 @@ function createBrowserSandbox(options) {
         },
         Response: class MockResponse {},
         MSMediaKeys: {
-            isTypeSupportedWithFeatures() {
-                return "probably";
+            isTypeSupportedWithFeatures(ks, mime) {
+                const ksStr = String(ks || "");
+                const mimeStr = String(mime || "");
+                const asksHdcp2 = /hdcp\s*=\s*2\b/i.test(mimeStr);
+                const asksHdr1 = /hdr\s*=\s*1\b/i.test(mimeStr);
+                let res = "probably";
+                if (asksHdcp2 && !hdcp22Ready) {
+                    res = "";
+                } else if (asksHdr1 && !hdr10FeatureReady) {
+                    res = "";
+                }
+                msWithFeaturesCalls.push({
+                    ts: virtualNowMs,
+                    keySystem: ksStr,
+                    mimeType: mimeStr,
+                    asksHdcp2,
+                    asksHdr1,
+                    result: res,
+                });
+                return res;
             },
             isTypeSupported() {
                 return true;
@@ -1303,7 +1334,7 @@ function createBrowserSandbox(options) {
     async function advanceTimeAsync(deltaMs) {
         const targetTime = virtualNowMs + Math.max(0, Number(deltaMs) || 0);
         let guard = 0;
-        while (guard++ < 500) {
+        while (guard++ < 2500) {
             await flushMicrotasks(4);
             let earliest = null;
             for (const entry of timers.values()) {
@@ -1335,8 +1366,25 @@ function createBrowserSandbox(options) {
         companionState,
         companionCalls,
         reloadHistory,
+        reloadEvents,
         replaceHistory,
+        msWithFeaturesCalls,
+        now() {
+            return virtualNowMs;
+        },
         setHdrDisplayState,
+        setHdcp22Ready(ready) {
+            hdcp22Ready = Boolean(ready);
+        },
+        getHdcp22Ready() {
+            return hdcp22Ready;
+        },
+        setHdr10FeatureReady(ready) {
+            hdr10FeatureReady = Boolean(ready);
+        },
+        setOnPostHdrSwitch(fn) {
+            onPostHdrSwitch = typeof fn === "function" ? fn : null;
+        },
         setExternalFetch(fn) {
             customFetchHandler = fn;
         },
@@ -1353,7 +1401,7 @@ function createBrowserSandbox(options) {
 }
 
 // ---------------------------------------------------------------------------
-// Gate 9 — `Netflix_Win10_4K_HDR_Fix.user.js` (`v3.1.0`) Autopilot, Mouse UI & Benchmark Suite
+// Gate 9 — `Netflix_Win10_4K_HDR_Fix.user.js` (`v3.1.1`) Autopilot, Mouse UI & Benchmark Suite
 // ---------------------------------------------------------------------------
 function findButtonByPattern(rootEl, regex) {
     if (!rootEl || typeof rootEl.querySelectorAll !== "function") return null;
@@ -1474,7 +1522,7 @@ async function runGate9NetflixUserscript() {
     compiled.runInContext(env.context);
     await env.flushMicrotasks();
 
-    assert.strictEqual(env.win.__NF4K_SL3000_ACTIVE__, "v3.1.0", "Expected __NF4K_SL3000_ACTIVE__ == v3.1.0");
+    assert.strictEqual(env.win.__NF4K_SL3000_ACTIVE__, "v3.1.1", "Expected __NF4K_SL3000_ACTIVE__ == v3.1.1");
     assert.strictEqual(
         env.localStorage.getItem("nf4k_range_pref"),
         null,
@@ -1602,7 +1650,7 @@ async function runGate9NetflixUserscript() {
     // External OS Win+Alt+B / System Tray HDR flip (`matchMedia` change while !from1Click) -> auto-reloads without F5!
     const reloadsBeforeExtFlip = postEnv.reloadHistory.length;
     postEnv.setHdrDisplayState(false, true);
-    await postEnv.advanceTimeAsync(800);
+    await postEnv.advanceTimeAsync(1200);
     assert.strictEqual(
         postEnv.reloadHistory.length,
         reloadsBeforeExtFlip + 1,
@@ -2390,6 +2438,257 @@ async function runGate12SlowCdn4kStartupChaos() {
 }
 
 // ---------------------------------------------------------------------------
+// Gate 13 — DisplayPort `HDR<->SDR` HDCP 2.2 Re-Authentication Barrier & Transient-HDCP `E100` Self-Heal
+// ---------------------------------------------------------------------------
+async function runGate13DpHdcp22BarrierAndE100SelfHeal() {
+    const t0 = performance.now();
+    const code = fs.readFileSync(NETFLIX_USERSCRIPT_PATH, "utf8");
+    const compiled = new vm.Script(code, { filename: "Netflix_Win10_4K_HDR_Fix.user.js" });
+
+    // --- 13A: 1-Click `HDR -> SDR` Switch HDCP 2.2 Re-Authentication Barrier (`D7111-1331` / `E100` Prevention) ---
+    // Physical DisplayPort links drop and re-authenticate HDCP 2.2 Type 1 for ~1.5-2.5s on HDR10 <-> SDR mode flips.
+    // Simulate `MSMediaKeys.isTypeSupportedWithFeatures` returning `""` for `hdcp=2` for 1,800 ms after `POST /hdr`,
+    // then returning `"probably"`. Assert `location.reload()` is strictly held until 2 consecutive 120 ms probes
+    // return `"probably"` (`T >= 1,920 ms`, 0 reloads while `hdcp=2` is `""`, and 0 reloads on a single `"probably"`!).
+    const swEnv = createBrowserSandbox({
+        initialUrl: "https://www.netflix.com/watch/81573741",
+        initialHdrEnabled: true,
+        initialAutoEnableHdr: false,
+        initialLeaseActive: true,
+        initialLeasePlatforms: ["netflix"],
+        initialHdcp22Ready: true,
+    });
+    const swVideo = swEnv.doc.createElement("video");
+    swVideo.videoWidth = 3840;
+    swVideo.videoHeight = 2160;
+    swVideo.paused = false;
+    swEnv.doc.body.appendChild(swVideo);
+
+    let tHdrPost = null;
+    swEnv.setOnPostHdrSwitch((want, ts) => {
+        if (!want && tHdrPost === null) {
+            tHdrPost = ts;
+            swEnv.setHdcp22Ready(false);
+            // Restore HDCP 2.2 Type 1 exactly 1,800 ms after the physical HDR->SDR switch completes
+            swEnv.win.setTimeout(() => {
+                swEnv.setHdcp22Ready(true);
+            }, 1800);
+        }
+    });
+
+    compiled.runInContext(swEnv.context);
+    swEnv.dispatchWindowEvent("DOMContentLoaded");
+    swEnv.dispatchWindowEvent("focus");
+    await swEnv.advanceTimeAsync(600);
+
+    const switchToSdrBtn = swEnv.doc.getElementById("nf4k-sl3000-hud-hdr-btn");
+    assert.ok(switchToSdrBtn, "Expected #nf4k-sl3000-hud-hdr-btn (`⚡ 切 SDR`) on active HDR /watch page");
+    switchToSdrBtn.click();
+
+    // Step forward until `POST /hdr` fires (pipeline teardown takes ~200 ms prior to `POST /hdr`)
+    let teardownWaitMs = 0;
+    while (tHdrPost === null && teardownWaitMs < 800) {
+        await swEnv.advanceTimeAsync(20);
+        teardownWaitMs += 20;
+    }
+    assert.notStrictEqual(tHdrPost, null, "1-click HDR->SDR switch did not invoke POST /hdr within 800 ms");
+    assert.strictEqual(swEnv.getHdcp22Ready(), false, "Expected simulated DisplayPort HDCP 2.2 blackout right after POST /hdr");
+
+    // Advance to `tHdrPost + 1,750 ms` (still inside the 1,800 ms HDCP 2.2 re-authentication blackout)
+    const elapsedSincePost = swEnv.now() - tHdrPost;
+    await swEnv.advanceTimeAsync(Math.max(0, 1750 - elapsedSincePost));
+    const prematureReloadsDuringBlackout = swEnv.reloadHistory.length;
+    assert.strictEqual(
+        prematureReloadsDuringBlackout,
+        0,
+        "CRITICAL D7111-1331 REGRESSION: location.reload() fired while PlayReady hdcp=2 was still '' during DisplayPort link retraining!"
+    );
+
+    const blackoutHdcpProbes = swEnv.msWithFeaturesCalls.filter(
+        (c) => c.ts >= tHdrPost && c.asksHdcp2 && c.result === ""
+    );
+    assert.ok(
+        blackoutHdcpProbes.length >= 8,
+        `Expected active 120 ms PlayReady hdcp=2 polling during blackout, saw only ${blackoutHdcpProbes.length} probes`
+    );
+
+    // Advance +100 ms to `tHdrPost + 1,850 ms` (50 ms after hdcp=2 became "probably" at 1,800 ms -> at most 1 "probably" probe)
+    await swEnv.advanceTimeAsync(100);
+    assert.strictEqual(swEnv.getHdcp22Ready(), true, "Expected hdcp22Ready === true at T = 1,850 ms");
+    assert.strictEqual(
+        swEnv.reloadHistory.length,
+        0,
+        "Single hdcp=2 === 'probably' sample MUST NOT prematurely trigger reload (must require 2 consecutive 120 ms probes)!"
+    );
+
+    // Advance +650 ms to `tHdrPost + 2,500 ms` -> 2nd consecutive "probably" probe at T >= 1,920 ms MUST release reload!
+    await swEnv.advanceTimeAsync(650);
+    assert.strictEqual(swEnv.reloadHistory.length, 1, "Expected seamless location.reload() once 2 consecutive hdcp=2 probes succeeded");
+    const switchReloadDelayMs = swEnv.reloadEvents[0].ts - tHdrPost;
+    assert.ok(
+        switchReloadDelayMs >= 1920,
+        `Expected location.reload() to be held until T >= 1920 ms (1800 ms blackout + 120 ms 2nd probe), got ${switchReloadDelayMs} ms`
+    );
+    const swFalseLeaseReleases = swEnv.companionCalls.filter(
+        (c) => c.path === "/hdr/lease" && c.body && c.body.action === "release"
+    );
+    assert.strictEqual(swFalseLeaseReleases.length, 0, "reloadingForHdrSwitch must suppress false pagehide lease release");
+
+    // --- 13B: External `matchMedia` (`Win+Alt+B` / System Tray) `HDR -> SDR` Auto-Reload HDCP 2.2 Barrier ---
+    const extEnv = createBrowserSandbox({
+        initialUrl: "https://www.netflix.com/watch/81573741",
+        initialHdrEnabled: true,
+        initialAutoEnableHdr: false,
+        initialLeaseActive: true,
+        initialLeasePlatforms: ["netflix"],
+        initialHdcp22Ready: true,
+    });
+    const extVideo = extEnv.doc.createElement("video");
+    extVideo.videoWidth = 3840;
+    extVideo.videoHeight = 2160;
+    extVideo.paused = false;
+    extEnv.doc.body.appendChild(extVideo);
+
+    compiled.runInContext(extEnv.context);
+    extEnv.dispatchWindowEvent("DOMContentLoaded");
+    extEnv.dispatchWindowEvent("focus");
+    await extEnv.advanceTimeAsync(2500); // cleanly past 2,000 ms boot guard
+
+    const tExtFlip = extEnv.now();
+    extEnv.setHdcp22Ready(false);
+    extEnv.win.setTimeout(() => {
+        extEnv.setHdcp22Ready(true);
+    }, 1800);
+    extEnv.setHdrDisplayState(false, true);
+
+    // At T_ext + 1,850 ms (at most 1 "probably" probe after 1,800 ms blackout), reload MUST still be held!
+    await extEnv.advanceTimeAsync(1850);
+    assert.strictEqual(
+        extEnv.reloadHistory.length,
+        0,
+        "External matchMedia HDR->SDR auto-reload MUST wait for 2 consecutive hdcp=2 === 'probably' probes!"
+    );
+
+    // Advance +850 ms -> 2 consecutive "probably" probes complete -> auto-reload fires!
+    await extEnv.advanceTimeAsync(850);
+    assert.strictEqual(extEnv.reloadHistory.length, 1, "Expected external matchMedia auto-reload after HDCP 2.2 stabilized");
+    const extReloadDelayMs = extEnv.reloadEvents[0].ts - tExtFlip;
+    assert.ok(
+        extReloadDelayMs >= 1920,
+        `Expected external matchMedia reload delay >= 1920 ms, got ${extReloadDelayMs} ms`
+    );
+
+    // --- 13C: Manual `F5` Mid-Blackout (`bootHdcp22Ready === false`) -> Transient-HDCP `E100` Single Self-Heal & Anti-Loop ---
+    const healEnv = createBrowserSandbox({
+        initialUrl: "https://www.netflix.com/watch/81573741",
+        initialHdrEnabled: false,
+        initialHdcp22Ready: false, // page booted mid-DisplayPort-handshake while hdcp=2 was ""!
+    });
+    const healVideo = healEnv.doc.createElement("video");
+    healVideo.videoWidth = 3840;
+    healVideo.videoHeight = 2160;
+    healVideo.paused = true;
+    healEnv.doc.body.appendChild(healVideo);
+
+    compiled.runInContext(healEnv.context);
+    healEnv.dispatchWindowEvent("DOMContentLoaded");
+    await healEnv.advanceTimeAsync(100);
+
+    // Trigger Cadmium `CLCSInterstitialPlaybackError` `E100` (`D7111-1331` validation error from missing boot HDCP 2.2)
+    await healEnv.win.fetch("https://www.netflix.com/ichnaea/clcs", {
+        method: "POST",
+        body: '{"operationName":"CLCSInterstitialPlaybackError","errorCode":"E100"}',
+    });
+    await healEnv.flushMicrotasks();
+
+    // While `hdcp22Ready === false` (900 ms into self-heal wait), reload MUST be held until HDCP 2.2 finishes!
+    await healEnv.advanceTimeAsync(900);
+    assert.strictEqual(
+        healEnv.sessionStorage.getItem("nf4k_hdcp_e100_retry_vid"),
+        "81573741",
+        "Expected nf4k_hdcp_e100_retry_vid === '81573741' recorded on transient-HDCP E100"
+    );
+    assert.strictEqual(
+        healEnv.reloadHistory.length,
+        0,
+        "Transient-HDCP E100 self-heal MUST wait for hdcp=2 === 'probably' before reloading!"
+    );
+
+    // Now HDCP 2.2 handshake completes -> 2 consecutive 120 ms probes -> single self-healing reload fires!
+    healEnv.setHdcp22Ready(true);
+    await healEnv.advanceTimeAsync(600);
+    const e100SelfHealReloads = healEnv.reloadHistory.length;
+    assert.strictEqual(e100SelfHealReloads, 1, "Expected exactly 1 self-healing reload once HDCP 2.2 settled after E100");
+    const healFalseReleases = healEnv.companionCalls.filter(
+        (c) => c.path === "/hdr/lease" && c.body && c.body.action === "release"
+    );
+    assert.strictEqual(healFalseReleases.length, 0, "E100 self-heal reload must set reloadingForHdrSwitch to suppress lease drop");
+
+    // Anti-Loop Guard: if the post-retry page boots with `nf4k_hdcp_e100_retry_vid === "81573741"` and hits `E100` again,
+    // it MUST NOT reload a second time (zero infinite reload loop!).
+    const noLoopEnv = createBrowserSandbox({
+        initialUrl: "https://www.netflix.com/watch/81573741",
+        initialHdrEnabled: false,
+        initialHdcp22Ready: false,
+        initialSessionStorage: healEnv.sessionStorage._dump(),
+    });
+    compiled.runInContext(noLoopEnv.context);
+    noLoopEnv.dispatchWindowEvent("DOMContentLoaded");
+    await noLoopEnv.advanceTimeAsync(100);
+    await noLoopEnv.win.fetch("https://www.netflix.com/ichnaea/clcs", {
+        method: "POST",
+        body: '{"operationName":"CLCSInterstitialPlaybackError","errorCode":"E100"}',
+    });
+    noLoopEnv.setHdcp22Ready(true);
+    await noLoopEnv.advanceTimeAsync(1200);
+    const e100AntiLoopReloads = noLoopEnv.reloadHistory.length;
+    assert.strictEqual(
+        e100AntiLoopReloads,
+        0,
+        "CRITICAL ANTI-LOOP FAILURE: E100 self-heal reloaded a second time for the same videoId!"
+    );
+
+    // Once healthy playback actually reaches `<video>` `playing`, `nf4k_hdcp_e100_retry_vid` is cleared
+    const cleanPlayEnv = createBrowserSandbox({
+        initialUrl: "https://www.netflix.com/watch/81573741",
+        initialHdrEnabled: false,
+        initialHdcp22Ready: true,
+        initialSessionStorage: { nf4k_hdcp_e100_retry_vid: "81573741" },
+    });
+    const cleanVideo = cleanPlayEnv.doc.createElement("video");
+    cleanVideo.videoWidth = 3840;
+    cleanVideo.videoHeight = 2160;
+    cleanVideo.paused = false;
+    cleanPlayEnv.doc.body.appendChild(cleanVideo);
+    compiled.runInContext(cleanPlayEnv.context);
+    cleanPlayEnv.dispatchWindowEvent("DOMContentLoaded");
+    await cleanPlayEnv.flushMicrotasks();
+    cleanVideo.dispatchEvent({ type: "playing", bubbles: true });
+    await cleanPlayEnv.advanceTimeAsync(200);
+    const retryKeyClearedOnPlaying = cleanPlayEnv.sessionStorage.getItem("nf4k_hdcp_e100_retry_vid") === null;
+    assert.strictEqual(
+        retryKeyClearedOnPlaying,
+        true,
+        "Expected nf4k_hdcp_e100_retry_vid to be cleared once <video> fires 'playing'"
+    );
+
+    return {
+        gate: 13,
+        ok: true,
+        script: "Netflix_Win10_4K_HDR_Fix.user.js",
+        version: swEnv.win.__NF4K_SL3000_ACTIVE__,
+        switch_blackout_hdcp_probes: blackoutHdcpProbes.length,
+        switch_premature_reloads: prematureReloadsDuringBlackout,
+        switch_reload_delay_ms: switchReloadDelayMs,
+        ext_matchmedia_reload_delay_ms: extReloadDelayMs,
+        e100_self_heal_reloads: e100SelfHealReloads,
+        e100_anti_loop_reloads: e100AntiLoopReloads,
+        retry_key_cleared_on_playing: retryKeyClearedOnPlaying,
+        total_ms: Number((performance.now() - t0).toFixed(2)),
+    };
+}
+
+// ---------------------------------------------------------------------------
 // CLI Entrypoint
 // ---------------------------------------------------------------------------
 async function main() {
@@ -2409,6 +2708,9 @@ async function main() {
     }
     if (gateArg === "all" || gateArg === "12" || gateArg === "chaos") {
         report.results.gate12 = await runGate12SlowCdn4kStartupChaos();
+    }
+    if (gateArg === "all" || gateArg === "13" || gateArg === "hdcp") {
+        report.results.gate13 = await runGate13DpHdcp22BarrierAndE100SelfHeal();
     }
 
     if (asJson) {

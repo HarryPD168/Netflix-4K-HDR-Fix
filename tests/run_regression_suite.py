@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Netflix & Cross-Platform Streaming 4K HDR Suite — 12-Gate Automated Verification & Benchmark Suite v4.1
+Netflix & Cross-Platform Streaming 4K HDR Suite — 13-Gate Automated Verification & Benchmark Suite v4.1
 =======================================================================================================
 Comprehensive, deterministic, fast (< 6s), zero-monitor-flicker quality, security, stress, resource-leak,
 and performance verification suite covering:
@@ -20,11 +20,13 @@ and performance verification suite covering:
            Poll-Loop Micro-Benchmark (`10,000` `classify_edge_cmdline < 60 ms`, idle `poll([]) < 1 ms`)
   Gate  8. Virtual Display 3-Layer `PCI\\*` Hard-Lock & Negative `pnputil` Guard
   Gate  9. Headless Node.js `vm` Functional & Performance Gate for `Netflix_Win10_4K_HDR_Fix.user.js`
-           (`2,000` `JSON.parse < 30 ms`)
+           (`v3.1.1`, `2,000` `JSON.parse < 30 ms`)
   Gate 10. Headless Node.js `vm` Functional & Performance Gate for `Streaming_HDR_Assistant.user.js`
-           (`2,000` non-API segment `fetch < 25 ms`, `0` response clones)
+           (`v1.1.0`, `2,000` non-API segment `fetch < 25 ms`, `0` response clones)
   Gate 11. Portable Signed-Embed Packager End-to-End Gate (`tools/build_portable_release.py --self-test`)
   Gate 12. Slow-CDN >3.5s 4K UHD Startup Chaos & Preroll-Stage Orphan Eviction Gate (`D7353-5101` Guard)
+  Gate 13. DisplayPort `HDR<->SDR` HDCP 2.2 Re-Authentication Barrier & Transient-HDCP `E100` Self-Heal
+           (`D7111-1331` Guard + WinRT `probe_playready_hdcp22_ready` Read-Only Verification)
 """
 
 import sys
@@ -71,7 +73,7 @@ import netflix_win10_dcomp_companion as companion
 import netflix_4k_ctl as ctl
 import toggle_virtual_displays as vdisp
 
-TOTAL_GATES = 12
+TOTAL_GATES = 13
 
 IGNORED_REL_NAMES = frozenset(
     {
@@ -1321,11 +1323,11 @@ def gate_09_netflix_userscript_vm_and_bench() -> dict:
     assert os.path.isfile(nf_js), f"Missing {nf_js}"
 
     res = _run_node_js_harness(9)
-    assert res["version"] == "v3.1.0", f"Expected Netflix userscript v3.1.0, got {res.get('version')}"
+    assert res["version"] == "v3.1.1", f"Expected Netflix userscript v3.1.1, got {res.get('version')}"
     assert res["json_parse_2000_ms"] < 30.0
     dt_ms = (time.perf_counter() - t0) * 1000.0
     print(
-        f"  [PASS] v3.1.0 Autopilot + force_sdr purge + zero-F5 reload + mouse pills + lease lifecycle OK | "
+        f"  [PASS] v3.1.1 Autopilot + force_sdr purge + zero-F5 reload + mouse pills + lease lifecycle OK | "
         f"2,000 JSON.parse={res['json_parse_2000_ms']:.2f} ms (<30 ms) ({dt_ms:.0f} ms)."
     )
     return {**res, "gate_wall_ms": round(dt_ms, 2)}
@@ -1385,7 +1387,7 @@ def gate_12_slow_cdn_4k_startup_chaos() -> dict:
     t0 = time.perf_counter()
     print(f"[Gate 12/{TOTAL_GATES}] Running Slow-CDN >3.5s 4K Startup Chaos & Preroll-Stage Orphan Eviction Gate...")
     res = _run_node_js_harness(12)
-    assert res["version"] == "v3.1.0", f"Expected Netflix userscript v3.1.0, got {res.get('version')}"
+    assert res["version"] == "v3.1.1", f"Expected Netflix userscript v3.1.1, got {res.get('version')}"
     assert res["connected_at_3600ms"] is True
     assert res["connected_at_6500ms_gate_moof"] is True
     assert res["connected_at_7200ms_akira_adopt"] is True
@@ -1401,12 +1403,51 @@ def gate_12_slow_cdn_4k_startup_chaos() -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Gate 13 — DisplayPort `HDR<->SDR` HDCP 2.2 Re-Authentication Barrier & Transient-HDCP `E100` Self-Heal
+# ---------------------------------------------------------------------------
+def gate_13_dp_hdcp22_barrier_and_e100_self_heal() -> dict:
+    t0 = time.perf_counter()
+    print(
+        f"[Gate 13/{TOTAL_GATES}] Running DisplayPort HDR<->SDR HDCP 2.2 Re-Auth Barrier & Transient-HDCP E100 Self-Heal Gate..."
+    )
+    res = _run_node_js_harness(13)
+    assert res["version"] == "v3.1.1", f"Expected Netflix userscript v3.1.1, got {res.get('version')}"
+    assert res["switch_premature_reloads"] == 0, "Expected 0 premature reloads during 1,800 ms HDCP 2.2 blackout"
+    assert res["switch_reload_delay_ms"] >= 1920, (
+        f"Expected 1-click HDR->SDR reload held >= 1920 ms (2x consecutive 'probably'), got {res.get('switch_reload_delay_ms')} ms"
+    )
+    assert res["ext_matchmedia_reload_delay_ms"] >= 1920, (
+        f"Expected external matchMedia reload held >= 1920 ms (2x consecutive 'probably'), got {res.get('ext_matchmedia_reload_delay_ms')} ms"
+    )
+    assert res["e100_self_heal_reloads"] == 1, "Expected exact 1 self-healing reload on transient-HDCP E100"
+    assert res["e100_anti_loop_reloads"] == 0, "Expected 0 repeat reloads on post-retry E100 (anti-loop invariant)"
+    assert res["retry_key_cleared_on_playing"] is True, "Expected nf4k_hdcp_e100_retry_vid cleared on <video> playing"
+
+    # Zero-flicker read-only verification of Companion's pure-WinRT PlayReady HDCP 2.2 probe helper
+    assert hasattr(companion, "probe_playready_hdcp22_ready"), (
+        "companion.probe_playready_hdcp22_ready missing from netflix_win10_dcomp_companion.py"
+    )
+    winrt_hdcp = companion.probe_playready_hdcp22_ready(require_hdr10=False)
+    assert isinstance(winrt_hdcp, dict) and "hdcp22" in winrt_hdcp, (
+        f"Unexpected probe_playready_hdcp22_ready payload: {winrt_hdcp!r}"
+    )
+
+    dt_ms = (time.perf_counter() - t0) * 1000.0
+    print(
+        f"  [PASS] 1-click switch held {res['switch_reload_delay_ms']} ms (>=1920 ms, 0 blackout reloads) | "
+        f"ext matchMedia held {res['ext_matchmedia_reload_delay_ms']} ms | "
+        f"mid-blackout E100 single self-heal=1, anti-loop=0 | WinRT hdcp22={winrt_hdcp.get('hdcp22')!r} ({dt_ms:.0f} ms)."
+    )
+    return {**res, "winrt_hdcp22": winrt_hdcp.get("hdcp22"), "gate_wall_ms": round(dt_ms, 2)}
+
+
+# ---------------------------------------------------------------------------
 # Suite Runner
 # ---------------------------------------------------------------------------
 def main() -> int:
     t0 = time.perf_counter()
     print("==============================================================================")
-    print("  Netflix & Streaming 4K HDR Suite v4.1 — 12-Gate Quality, Security & Perf Suite")
+    print("  Netflix & Streaming 4K HDR Suite v4.1 — 13-Gate Quality, Security & Perf Suite")
     print("==============================================================================")
     files = iter_tracked_project_files()
 
@@ -1423,6 +1464,7 @@ def main() -> int:
         "gate_10": gate_10_streaming_assistant_vm_and_bench(),
         "gate_11": gate_11_portable_packager_end_to_end(),
         "gate_12": gate_12_slow_cdn_4k_startup_chaos(),
+        "gate_13": gate_13_dp_hdcp22_barrier_and_e100_self_heal(),
     }
 
     # Final post-suite zero-__pycache__ assertion

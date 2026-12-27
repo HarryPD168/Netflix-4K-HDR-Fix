@@ -41,6 +41,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 import winreg
 
 COMPANION_VERSION = "v4.1"
@@ -199,6 +200,22 @@ class LUID(ctypes.Structure):
         ("LowPart", wintypes.DWORD),
         ("HighPart", wintypes.LONG),
     ]
+
+
+class GUID(ctypes.Structure):
+    _fields_ = [
+        ("Data1", wintypes.DWORD),
+        ("Data2", wintypes.WORD),
+        ("Data3", wintypes.WORD),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
+
+
+def _make_guid(guid_str: str) -> GUID:
+    u = uuid.UUID(guid_str)
+    g = GUID()
+    ctypes.memmove(ctypes.byref(g), u.bytes_le, 16)
+    return g
 
 
 class DISPLAYCONFIG_RATIONAL(ctypes.Structure):
@@ -2039,11 +2056,139 @@ def _is_mf_cdm_process_present() -> bool:
     return False
 
 
-def set_windows_hdr_state(enable: bool | None = None, toggle: bool = False) -> dict:
+def probe_playready_hdcp22_ready(require_hdr10: bool = False) -> dict:
+    """
+    Pure-WinRT (`combase.dll`) hardware DRM & DisplayPort/HDMI HDCP 2.2 Type 1 readiness probe via
+    `Windows.Media.Protection.ProtectionCapabilities.IsTypeSupported` on
+    `com.microsoft.playready.recommendation.3000` (`0` subprocesses, paired `RoInitialize`/`RoUninitialize`).
+    """
+    t0 = time.perf_counter()
+    out = {
+        "ok": False,
+        "hdcp22": "Error",
+        "hdr10": "Error" if require_hdr10 else "Skipped",
+        "require_hdr10": bool(require_hdr10),
+        "elapsed_ms": 0.0,
+    }
+    try:
+        combase = ctypes.WinDLL("combase")
+        combase.RoInitialize.argtypes = [ctypes.c_int]
+        combase.RoInitialize.restype = ctypes.c_int32
+        combase.RoUninitialize.argtypes = []
+        combase.RoUninitialize.restype = None
+        combase.WindowsCreateString.argtypes = [
+            wintypes.LPCWSTR,
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        combase.WindowsCreateString.restype = ctypes.c_int32
+        combase.WindowsDeleteString.argtypes = [ctypes.c_void_p]
+        combase.WindowsDeleteString.restype = ctypes.c_int32
+        combase.RoActivateInstance.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        combase.RoActivateInstance.restype = ctypes.c_int32
+
+        # S_OK=0, S_FALSE=1, RPC_E_CHANGED_MODE=-2147417850 (0x80010106: STA already initialized on thread)
+        hr_ro = int(combase.RoInitialize(1))
+        if hr_ro not in (0, 1, -2147417850):
+            out["elapsed_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
+            return out
+
+        try:
+            def _mk_hstring(text: str) -> ctypes.c_void_p:
+                hs = ctypes.c_void_p()
+                combase.WindowsCreateString(text, len(text), ctypes.byref(hs))
+                return hs
+
+            cls_h = _mk_hstring("Windows.Media.Protection.ProtectionCapabilities")
+            insp = ctypes.c_void_p()
+            try:
+                hr_act = int(combase.RoActivateInstance(cls_h, ctypes.byref(insp)))
+            finally:
+                if cls_h.value:
+                    combase.WindowsDeleteString(cls_h)
+            if hr_act != 0 or not insp.value:
+                out["elapsed_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
+                return out
+
+            vt_i = ctypes.cast(insp, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+            qi_fn = ctypes.WINFUNCTYPE(
+                ctypes.c_int32, ctypes.c_void_p, ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p)
+            )(vt_i[0])
+            rel_i = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)(vt_i[2])
+            iid_pc = _make_guid("c7ac5d7e-7480-4d29-a464-7bcd913dd8e4")
+            pc = ctypes.c_void_p()
+            try:
+                if qi_fn(insp, ctypes.byref(iid_pc), ctypes.byref(pc)) != 0 or not pc.value:
+                    out["elapsed_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
+                    return out
+
+                vt_pc = ctypes.cast(pc, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+                is_supp = ctypes.WINFUNCTYPE(
+                    ctypes.c_int32,
+                    ctypes.c_void_p,
+                    ctypes.c_void_p,
+                    ctypes.c_void_p,
+                    ctypes.POINTER(ctypes.c_int),
+                )(vt_pc[6])
+                rel_pc = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)(vt_pc[2])
+
+                ks_h = _mk_hstring("com.microsoft.playready.recommendation.3000")
+                try:
+                    def _query_cap(type_str: str) -> str:
+                        th = _mk_hstring(type_str)
+                        rv = ctypes.c_int(-1)
+                        try:
+                            for _ in range(10):
+                                hr_q = int(is_supp(pc, th, ks_h, ctypes.byref(rv)))
+                                if hr_q != 0 or rv.value != 1:
+                                    break
+                                time.sleep(0.03)
+                        finally:
+                            if th.value:
+                                combase.WindowsDeleteString(th)
+                        return {0: "NotSupported", 1: "Maybe", 2: "Probably"}.get(
+                            rv.value, f"Code({rv.value})"
+                        )
+
+                    out["hdcp22"] = _query_cap(
+                        'video/mp4; codecs="hvc1,mp4a"; '
+                        'features="decode-res-x=3840,decode-res-y=2160,decode-bpc=10,hdcp=2"'
+                    )
+                    if require_hdr10:
+                        out["hdr10"] = _query_cap(
+                            'video/mp4; codecs="hvc1,mp4a"; '
+                            'features="decode-res-x=3840,decode-res-y=2160,decode-bitrate=20000000,decode-fps=60,decode-bpc=10,hdr=1"'
+                        )
+                finally:
+                    if ks_h.value:
+                        combase.WindowsDeleteString(ks_h)
+                    rel_pc(pc)
+            finally:
+                rel_i(insp)
+        finally:
+            if hr_ro in (0, 1):
+                combase.RoUninitialize()
+    except Exception:
+        pass
+
+    out["ok"] = bool(
+        out["hdcp22"] == "Probably" and (not require_hdr10 or out["hdr10"] == "Probably")
+    )
+    out["elapsed_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
+    return out
+
+
+def set_windows_hdr_state(
+    enable: bool | None = None,
+    toggle: bool = False,
+    hdcp_settle_max_sec: float = 5.5,
+) -> dict:
     """
     User-mode (`Medium` integrity, ZERO UAC) Windows 10 HDR10 <-> SDR switcher via
     `user32!DisplayConfigSetDeviceInfo(DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE, type=10, size=24)`.
-    Includes pre-flip MF_CDM settle + post-flip DWM/ANGLE settle & live `edge_gpu` health feedback (#177/#179).
+    Includes pre-flip MF_CDM settle + post-flip DisplayPort/HDMI HDCP 2.2 Type 1 re-authentication
+    settle barrier (`2` consecutive WinRT PlayReady SL3000 `hdcp=2` `Probably` probes, up to `5.5s`)
+    so browser reloads never request `.3000` 4K manifests mid-DisplayPort-handshake (`D7111-1331` / `E100`).
     """
     global _LAST_HDR_TOGGLE_TS
     t0 = time.perf_counter()
@@ -2057,6 +2202,8 @@ def set_windows_hdr_state(enable: bool | None = None, toggle: bool = False) -> d
                 "ok": False,
                 "error": "hdr_not_supported",
                 "hdr_enabled": False,
+                "hdcp22_settled": False,
+                "hdcp_settle_ms": 0.0,
                 "edge_gpu": probe_edge_gpu_process(),
                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             }
@@ -2070,6 +2217,8 @@ def set_windows_hdr_state(enable: bool | None = None, toggle: bool = False) -> d
                 "ok": True,
                 "changed": False,
                 "hdr_enabled": desired,
+                "hdcp22_settled": True,
+                "hdcp_settle_ms": 0.0,
                 "monitor_name": primary["monitor_name"],
                 "edge_gpu": probe_edge_gpu_process(),
                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
@@ -2096,19 +2245,53 @@ def set_windows_hdr_state(enable: bool | None = None, toggle: bool = False) -> d
             if rc != 0:
                 last_rc = rc
 
+        t_flip_done = time.perf_counter()
         _LAST_HDR_TOGGLE_TS = time.monotonic()
         invalidate_vdisp_status_cache()
         time.sleep(0.25)
+
+        settle_ceiling = max(0.25, float(hdcp_settle_max_sec))
+        settle_deadline = t_flip_done + settle_ceiling
+        consec_ready = 0
+        hdcp22_settled = False
+        prim_after = primary
+        actual_hdr = False
+        last_hdcp_probe: dict = {"hdcp22": "Unknown", "hdr10": "Skipped"}
+
+        while True:
+            targets_after, _ = query_ccd_hdr_targets_and_virtual_outputs(
+                include_vdisp_setupapi=False
+            )
+            prim_after = _select_primary_display_target(targets_after) or primary
+            actual_hdr = bool(prim_after["hdr_enabled"])
+            if actual_hdr == desired:
+                last_hdcp_probe = probe_playready_hdcp22_ready(require_hdr10=desired)
+                if last_hdcp_probe.get("ok"):
+                    consec_ready += 1
+                    if consec_ready >= 2:
+                        hdcp22_settled = True
+                        break
+                else:
+                    consec_ready = 0
+            else:
+                consec_ready = 0
+
+            now_p = time.perf_counter()
+            if now_p >= settle_deadline:
+                break
+            time.sleep(min(0.12, max(0.01, settle_deadline - now_p)))
+
+        hdcp_settle_ms = round((time.perf_counter() - t_flip_done) * 1000.0, 2)
         gpu_after = probe_edge_gpu_process()
         _DAEMON_GPU_STATE_REF[0] = gpu_after
-        targets_after, _ = query_ccd_hdr_targets_and_virtual_outputs(include_vdisp_setupapi=False)
-        prim_after = _select_primary_display_target(targets_after) or primary
-        actual_hdr = bool(prim_after["hdr_enabled"])
         return {
             "ok": last_rc == 0 and actual_hdr == desired,
             "rc": last_rc,
             "changed": True,
             "hdr_enabled": actual_hdr,
+            "hdcp22_settled": hdcp22_settled,
+            "hdcp_settle_ms": hdcp_settle_ms,
+            "hdcp22": last_hdcp_probe.get("hdcp22", "Unknown"),
             "monitor_name": prim_after["monitor_name"],
             "edge_gpu": gpu_after,
             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
@@ -4038,7 +4221,7 @@ class CompanionLoopbackHttpHandler(BaseHTTPRequestHandler):
     """
 
     server_version = f"Netflix4KCompanion/{COMPANION_VERSION}"
-    timeout = 5.0
+    timeout = 10.0
 
     def handle(self) -> None:
         try:
@@ -4978,8 +5161,17 @@ def run_self_test(delay_ms: int = DEFAULT_DELAY_MS) -> int:
                     st_post == 200
                     and post_obj["ok"] is True
                     and post_obj["changed"] is False
+                    and "hdcp22_settled" in post_obj
+                    and "hdcp_settle_ms" in post_obj
                     and "edge_gpu" in post_obj
                 ), f"Idempotent POST /hdr failed: {post_obj}"
+
+            hdcp_probe = probe_playready_hdcp22_ready(require_hdr10=False)
+            assert (
+                isinstance(hdcp_probe, dict)
+                and hdcp_probe.get("hdcp22") in ("Probably", "NotSupported", "Maybe", "Error")
+                and isinstance(hdcp_probe.get("elapsed_ms"), float)
+            ), f"probe_playready_hdcp22_ready unexpected output: {hdcp_probe}"
 
             # 6) Authorized POST /restart-edge dry_run + strict URL sanitization against evil URLs (#177/#179)
             st_re_evil, _, _ = _http_call(

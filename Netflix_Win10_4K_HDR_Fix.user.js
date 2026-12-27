@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Netflix Windows 10 PlayReady 4K HDR Fix
 // @namespace    https://github.com/HarryPD168/Netflix-4K-HDR-Fix
-// @version      3.1.0
-// @description  Root-cause verified PlayReady SL3000 4K UHD HEVC Main10 + HDR10 + Dolby Atmos 768k / 5.1 HQ fix for Windows 10 + Microsoft Edge (Zero-Shortcut Smart HDR Autopilot + Auto-Restore SDR Lease + Zero-F5 Seamless Reload + 1-Click PWA GPU Recovery + Multi-Episode Singleton SL3000 Reuse + O(1) Zero-Reflow DOM + Rational-DPR 4px Lattice)
+// @version      3.1.1
+// @description  Root-cause verified PlayReady SL3000 4K UHD HEVC Main10 + HDR10 + Dolby Atmos 768k / 5.1 HQ fix for Windows 10 + Microsoft Edge (DisplayPort HDCP 2.2 Re-Auth Barrier + Transient-HDCP E100 Self-Heal + Zero-Shortcut Mouse Capsule + Auto-Restore SDR Lease + Multi-Episode Singleton SL3000 Reuse + O(1) Zero-Reflow DOM + Rational-DPR 4px Lattice)
 // @updateURL    http://127.0.0.1:18924/userscripts/Netflix_Win10_4K_HDR_Fix.user.js
 // @downloadURL  http://127.0.0.1:18924/userscripts/Netflix_Win10_4K_HDR_Fix.user.js
 // @match        https://www.netflix.com/*
@@ -16,9 +16,9 @@
     "use strict";
     const win = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
     if (win.__NF4K_SL3000_ACTIVE__) return;
-    win.__NF4K_SL3000_ACTIVE__ = "v3.1.0";
+    win.__NF4K_SL3000_ACTIVE__ = "v3.1.1";
 
-    const VERSION = "v3.1.0";
+    const VERSION = "v3.1.1";
     const MAX_LOG_ENTRIES = 64;
     const origJsonParse = win.JSON && typeof win.JSON.parse === "function" ? win.JSON.parse.bind(win.JSON) : JSON.parse;
     const origJsonStringify =
@@ -96,6 +96,10 @@
     const LEASE_ARMED_STORAGE_KEY = "nf4k_lease_armed";
     const AUTOPILOT_VID_STORAGE_KEY = "nf4k_autopilot_vid";
     const MANUAL_OVERRIDE_VID_STORAGE_KEY = "nf4k_manual_override_vid";
+    const HDCP_E100_RETRY_VID_STORAGE_KEY = "nf4k_hdcp_e100_retry_vid";
+    const LAST_HDR_SWITCH_TS_STORAGE_KEY = "nf4k_last_hdr_switch_ts";
+    const HDCP22_POLL_INTERVAL_MS = 120;
+    const HDCP22_REQUIRED_CONSECUTIVE_OK = 2;
     const LEGACY_STORAGE_PREFIX = ["rx", "4k_"].join("");
     const LEGACY_DOM_PREFIX = ["rx", "90", "70", "xt-4k-"].join("");
     const LEGACY_DIAG_PILL_ID = LEGACY_DOM_PREFIX + "diag-pill";
@@ -109,8 +113,119 @@
     let manualForceSdrVid = "";
     let autopilotActedVidMem = "";
     let manualOverrideVidMem = "";
+    let hdcpE100RetryVidMem = "";
+    let hdcpE100RetryInFlight = false;
     let leaseArmedMem = false;
     let legacyDuplicateScriptWarned = false;
+
+    function buildPlayReadyHdcp22ProbeMime(wantHdr) {
+        return (
+            'video/mp4; codecs="hev1.1.6.L150.B0"; features="decode-res-x=3840,decode-res-y=2160,decode-bpc=10,hdcp=2' +
+            (wantHdr ? ",hdr=1" : "") +
+            '"'
+        );
+    }
+
+    function probePlayReadyHdcp22Once(wantHdr = false) {
+        if (!origMsWithFeatures) return null;
+        try {
+            const res = origMsWithFeatures(
+                "com.microsoft.playready.recommendation.3000",
+                buildPlayReadyHdcp22ProbeMime(Boolean(wantHdr))
+            );
+            return typeof res === "string" && res.toLowerCase() === "probably";
+        } catch (_) {
+            return false;
+        }
+    }
+
+    const bootHdcp22Probe = probePlayReadyHdcp22Once(false);
+    const bootHdcp22Ready = bootHdcp22Probe === null ? true : Boolean(bootHdcp22Probe);
+
+    function waitForPlayReadyHdcpAndHdrSettled(wantHdr, maxWaitMs = 5500) {
+        const P = win.Promise || Promise;
+        const targetHdr = Boolean(wantHdr);
+        if (!origMsWithFeatures) {
+            return new P((resolve) => {
+                win.setTimeout(() => {
+                    resolve({ settled: true, elapsedMs: 150, consecutiveOk: HDCP22_REQUIRED_CONSECUTIVE_OK });
+                }, 150);
+            });
+        }
+        const startTs = nowMs();
+        const budgetMs = Math.max(240, Number(maxWaitMs) || 5500);
+        return new P((resolve) => {
+            let consecutiveOk = 0;
+            const poll = () => {
+                const ok = probePlayReadyHdcp22Once(targetHdr) === true;
+                if (ok) {
+                    consecutiveOk++;
+                    if (consecutiveOk >= HDCP22_REQUIRED_CONSECUTIVE_OK) {
+                        resolve({ settled: true, elapsedMs: Math.max(0, nowMs() - startTs), consecutiveOk });
+                        return;
+                    }
+                } else {
+                    consecutiveOk = 0;
+                }
+                const elapsed = Math.max(0, nowMs() - startTs);
+                if (elapsed >= budgetMs) {
+                    resolve({ settled: false, elapsedMs: elapsed, consecutiveOk });
+                    return;
+                }
+                win.setTimeout(poll, HDCP22_POLL_INTERVAL_MS);
+            };
+            poll();
+        });
+    }
+
+    function getHdcpE100RetryVid() {
+        try {
+            if (win.sessionStorage && typeof win.sessionStorage.getItem === "function") {
+                const v = win.sessionStorage.getItem(HDCP_E100_RETRY_VID_STORAGE_KEY);
+                if (typeof v === "string") {
+                    hdcpE100RetryVidMem = v;
+                    return v;
+                }
+            }
+        } catch (_) {}
+        return hdcpE100RetryVidMem;
+    }
+
+    function setHdcpE100RetryVid(vid) {
+        const clean = String(vid || "").trim();
+        hdcpE100RetryVidMem = clean;
+        try {
+            if (win.sessionStorage) {
+                if (clean && typeof win.sessionStorage.setItem === "function") {
+                    win.sessionStorage.setItem(HDCP_E100_RETRY_VID_STORAGE_KEY, clean);
+                } else if (!clean && typeof win.sessionStorage.removeItem === "function") {
+                    win.sessionStorage.removeItem(HDCP_E100_RETRY_VID_STORAGE_KEY);
+                }
+            }
+        } catch (_) {}
+    }
+
+    function recordRecentHdrSwitchTimestamp() {
+        const ts = nowMs();
+        lastHdrToggleTs = ts;
+        try {
+            if (win.sessionStorage && typeof win.sessionStorage.setItem === "function") {
+                win.sessionStorage.setItem(LAST_HDR_SWITCH_TS_STORAGE_KEY, String(ts));
+            }
+        } catch (_) {}
+    }
+
+    function isWithinRecentHdrSwitchWindow(windowMs = 15000) {
+        const now = nowMs();
+        if (lastHdrToggleTs > 0 && now - lastHdrToggleTs <= windowMs) return true;
+        try {
+            if (win.sessionStorage && typeof win.sessionStorage.getItem === "function") {
+                const raw = Number(win.sessionStorage.getItem(LAST_HDR_SWITCH_TS_STORAGE_KEY) || 0);
+                if (raw > 0 && now >= raw && now - raw <= windowMs) return true;
+            }
+        } catch (_) {}
+        return false;
+    }
     let legacyDomCheckInFlight = false;
     let advisorObserver = null;
     let advisorSyncScheduled = false;
@@ -1602,7 +1717,7 @@
                           session_id: leaseSessionId,
                           platform: "netflix",
                       };
-                return fetchCompanionEndpoint("/hdr", "POST", hdrPayload, 5000);
+                return fetchCompanionEndpoint("/hdr", "POST", hdrPayload, 9000);
             })
             .then((res) => {
                 hdrSwitchInFlight = false;
@@ -1614,7 +1729,7 @@
                     }
                     companionHdrOverride = finalHdr;
                     companionHdrOverrideUntil = nowMs() + 1800;
-                    lastHdrToggleTs = nowMs();
+                    recordRecentHdrSwitchTimestamp();
                     if (!companionStatus) companionStatus = { ok: true };
                     if (!companionStatus.display) companionStatus.display = {};
                     companionStatus.display.hdr_enabled = finalHdr;
@@ -1641,18 +1756,17 @@
                     if (isWatchPage()) {
                         reloadingForHdrSwitch = true;
                         showTemporaryNoticeBanner(
-                            triggerSource === "autopilot"
-                                ? finalHdr
-                                    ? "🤖 已全自动开启系统 HDR10（看完自动回 SDR）· 正在刷新拉取 4K HDR10 母带…"
-                                    : "🤖 当前为纯 SDR 片源 · 已自动切回原生 SDR 桌面并重新拉流…"
-                                : finalHdr
-                                  ? autoRestoreMsg
-                                      ? "✨ 已安全释放交换链并开启系统 HDR10 (退出自动回 SDR) · 正在刷新拉取 4K HDR10 母带…"
-                                      : "✨ 已安全释放交换链并开启系统 HDR10 · 正在刷新拉取 4K HDR10 母带…"
-                                  : "🎬 已安全释放交换链并切回原生 SDR 桌面 · 正在刷新重新拉流…",
-                            4500
+                            "⏳ 显示器已切屏 · 正在等待 HDCP 2.2 硬件握手就绪后自动续播 4K…",
+                            6500
                         );
-                        win.setTimeout(() => {
+                        return waitForPlayReadyHdcpAndHdrSettled(finalHdr, 5500).then((hdcpRes) => {
+                            logStatus(
+                                "HDCP22_WAIT:" +
+                                    (hdcpRes.settled ? "OK" : "TIMEOUT") +
+                                    ":" +
+                                    Math.round(hdcpRes.elapsedMs) +
+                                    "ms"
+                            );
                             try {
                                 if (win.location && typeof win.location.reload === "function") {
                                     reloadingForHdrSwitch = true;
@@ -1662,7 +1776,8 @@
                             win.setTimeout(() => {
                                 reloadingForHdrSwitch = false;
                             }, 1500);
-                        }, 450);
+                            return true;
+                        });
                     } else {
                         showTemporaryNoticeBanner(
                             finalHdr
@@ -2266,6 +2381,51 @@
             triggerGpuFallbackError("WATCH_ERR_" + codeStr);
             return;
         }
+        // Layer-3 Self-Healing Transient-HDCP `E100` / `D7111-1331` Auto-Retry:
+        // If `/watch` booted mid-DisplayPort-mode-change before HDCP 2.2 Type 1 finished re-authenticating
+        // (`!bootHdcp22Ready`, or within 15s of an HDR/SDR switch, or live HDCP 2.2 probe is currently down),
+        // wait for `hdcp=2` x2 `"probably"` and reload AT MOST ONCE per videoId!
+        if (isWatchPage() && !hdcpE100RetryInFlight && /^(?:E100|D7111-1331)$/i.test(codeStr)) {
+            const curVid = getActiveWatchVideoId() || "__watch__";
+            const liveHdcpDown = probePlayReadyHdcp22Once(isHdrDisplayActive()) === false;
+            if (
+                getHdcpE100RetryVid() !== curVid &&
+                (!bootHdcp22Ready || isWithinRecentHdrSwitchWindow(15000) || liveHdcpDown)
+            ) {
+                hdcpE100RetryInFlight = true;
+                setHdcpE100RetryVid(curVid);
+                reloadingForHdrSwitch = true;
+                hasError = false;
+                errorBannerMsg = "";
+                logStatus("HDCP22_E100_AUTO_RETRY:" + curVid, true);
+                showTemporaryNoticeBanner(
+                    "🔄 切屏期间显示器 HDCP 2.2 握手刚完成 · 正在自动重试恢复 4K 播放…",
+                    6500
+                );
+                releaseAllActiveMediaPipelines(100)
+                    .then(() => waitForPlayReadyHdcpAndHdrSettled(isHdrDisplayActive(), 5500))
+                    .then((hdcpRes) => {
+                        logStatus(
+                            "HDCP22_RETRY_READY:" +
+                                (hdcpRes.settled ? "OK" : "TIMEOUT") +
+                                ":" +
+                                Math.round(hdcpRes.elapsedMs) +
+                                "ms"
+                        );
+                        try {
+                            if (win.location && typeof win.location.reload === "function") {
+                                reloadingForHdrSwitch = true;
+                                win.location.reload();
+                            }
+                        } catch (_) {}
+                        win.setTimeout(() => {
+                            reloadingForHdrSwitch = false;
+                            hdcpE100RetryInFlight = false;
+                        }, 1500);
+                    });
+                return;
+            }
+        }
         hasError = true;
         hasWarning = false;
         isCompanionOfflineWarning = false;
@@ -2421,6 +2581,7 @@
         } else {
             setAutopilotActedVid("");
             setManualOverrideVid("");
+            setHdcpE100RetryVid("");
         }
 
         // Collision B Root Fix (#178 §2.2) + HDR Lease Auto-Restore SDR on `/watch -> /browse`:
@@ -4344,6 +4505,7 @@
 
             const onPlaying = () => {
                 videoEl.__nf4kHasPlayed = true;
+                setHdcpE100RetryVid("");
                 removePrerollStageIfEmpty(false);
                 cleanupTemporaryAncestorOverrides(videoEl, false, false);
                 observeVideoParent(videoEl);
@@ -4560,7 +4722,7 @@
                         if (!from1Click && companionStatus && companionStatus.display) {
                             delete companionStatus.display.hdr_enabled;
                         }
-                        lastHdrToggleTs = nowMs();
+                        recordRecentHdrSwitchTimestamp();
                         const nowHdr = isHdrDisplayActive();
                         if (nowHdr) {
                             resetTransientForceSdr();
@@ -4578,20 +4740,29 @@
                                 resetTransientForceSdr();
                                 reloadingForHdrSwitch = true;
                                 showTemporaryNoticeBanner(
-                                    "✨ 检测到系统 HDR 切换 · 正在自动刷新匹配最佳画质流…",
-                                    4500
+                                    "⏳ 检测到系统 HDR 切换 · 正在等待 HDCP 2.2 硬件握手就绪后自动续播 4K…",
+                                    6500
                                 );
-                                releaseAllActiveMediaPipelines(200).then(() => {
-                                    try {
-                                        if (win.location && typeof win.location.reload === "function") {
-                                            reloadingForHdrSwitch = true;
-                                            win.location.reload();
-                                        }
-                                    } catch (_) {}
-                                    win.setTimeout(() => {
-                                        reloadingForHdrSwitch = false;
-                                    }, 1500);
-                                });
+                                releaseAllActiveMediaPipelines(200)
+                                    .then(() => waitForPlayReadyHdcpAndHdrSettled(isHdrDisplayActive(), 5500))
+                                    .then((hdcpRes) => {
+                                        logStatus(
+                                            "HDCP22_EXT_WAIT:" +
+                                                (hdcpRes.settled ? "OK" : "TIMEOUT") +
+                                                ":" +
+                                                Math.round(hdcpRes.elapsedMs) +
+                                                "ms"
+                                        );
+                                        try {
+                                            if (win.location && typeof win.location.reload === "function") {
+                                                reloadingForHdrSwitch = true;
+                                                win.location.reload();
+                                            }
+                                        } catch (_) {}
+                                        win.setTimeout(() => {
+                                            reloadingForHdrSwitch = false;
+                                        }, 1500);
+                                    });
                             }
                         } else {
                             renderBadge();
@@ -4647,6 +4818,7 @@
                             noticeTimer = null;
                         }
                     }
+                    setHdcpE100RetryVid("");
                     removePrerollStageIfEmpty(false);
                     cleanupTemporaryAncestorOverrides(t, false, false);
                     clearFatalDomWatchdogs();
