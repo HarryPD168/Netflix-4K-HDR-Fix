@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Netflix Windows 10 PlayReady 4K HDR Fix
 // @namespace    https://github.com/HarryPD168/Netflix-4K-HDR-Fix
-// @version      3.0.0
+// @version      3.0.1
 // @description  Root-cause verified PlayReady SL3000 4K UHD HEVC Main10 + HDR10 + Dolby Atmos 768k / 5.1 HQ fix for Windows 10 + Microsoft Edge (Zero-GPU-Crash HDR/SDR Switch + Auto-Restore SDR Lease + 1-Click PWA GPU Recovery + Multi-Episode Singleton SL3000 Reuse + O(1) Zero-Reflow DOM + Companion Watchdog + Rational-DPR 4px Lattice)
 // @updateURL    http://127.0.0.1:18924/userscripts/Netflix_Win10_4K_HDR_Fix.user.js
 // @downloadURL  http://127.0.0.1:18924/userscripts/Netflix_Win10_4K_HDR_Fix.user.js
@@ -16,9 +16,9 @@
     "use strict";
     const win = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
     if (win.__NF4K_SL3000_ACTIVE__) return;
-    win.__NF4K_SL3000_ACTIVE__ = "v3.0.0";
+    win.__NF4K_SL3000_ACTIVE__ = "v3.0.1";
 
-    const VERSION = "v3.0.0";
+    const VERSION = "v3.0.1";
     const MAX_LOG_ENTRIES = 64;
     const origJsonParse = win.JSON && typeof win.JSON.parse === "function" ? win.JSON.parse.bind(win.JSON) : JSON.parse;
     const origJsonStringify =

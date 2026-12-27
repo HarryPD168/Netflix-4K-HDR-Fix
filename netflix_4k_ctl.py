@@ -1650,8 +1650,8 @@ def action_install_userscripts() -> int:
     if ok:
         print(
             "  [已打开] 已在 Microsoft Edge 打开以下 2 个油猴脚本安装/更新标签页：\n"
-            "    1. Netflix_Win10_4K_HDR_Fix.user.js (v3.0.0 — Netflix 4K HDR10 + Atmos + 退出自动回 SDR)\n"
-            "    2. Streaming_HDR_Assistant.user.js  (v1.0.0 — YouTube / B站 / 腾讯 / 夸克 跨平台 HDR 助手)\n"
+            "    1. Netflix_Win10_4K_HDR_Fix.user.js (v3.0.1 — Netflix 4K HDR10 + Atmos + 退出自动回 SDR)\n"
+            "    2. Streaming_HDR_Assistant.user.js  (v1.0.1 — YouTube / B站 / 腾讯 / 夸克 跨平台 HDR 助手)\n"
             "  请在弹出的 Tampermonkey 页面点击「安装 / 更新」（如先前装过旧版 v2.x 脚本，可在扩展面板将其关闭或删除）。"
         )
         return 0

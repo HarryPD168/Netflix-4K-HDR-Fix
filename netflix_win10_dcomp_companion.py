@@ -2444,8 +2444,17 @@ def save_companion_prefs(prefs: dict) -> bool:
         return False
 
 
+ALLOWED_EXTENSION_ORIGIN_PREFIXES = ("chrome-extension://", "extension://", "moz-extension://")
+
+
 def is_allowed_streaming_origin(origin: str) -> bool:
     return bool(origin and origin in ALLOWED_STREAMING_ORIGINS)
+
+
+def is_allowed_extension_origin(origin: str) -> bool:
+    if not origin:
+        return False
+    return origin.strip().lower().startswith(ALLOWED_EXTENSION_ORIGIN_PREFIXES)
 
 
 class HdrLeaseManager:
@@ -4027,6 +4036,37 @@ class CompanionLoopbackHttpHandler(BaseHTTPRequestHandler):
         return origin_hdr
 
     def do_OPTIONS(self) -> None:
+        path_clean = self._clean_request_path(self.path)
+        if path_clean == "/userscripts" or path_clean.startswith("/userscripts/"):
+            if self.client_address[0] != "127.0.0.1":
+                self._send_json(403, {"ok": False, "error": "non_loopback_client"})
+                return
+            expected_host = f"127.0.0.1:{self.server.server_address[1]}"
+            host_hdr = (self.headers.get("Host") or "").strip().lower()
+            if host_hdr != expected_host:
+                self._send_json(403, {"ok": False, "error": "invalid_host"})
+                return
+            origin_hdr = (self.headers.get("Origin") or "").strip()
+            if not is_allowed_extension_origin(origin_hdr):
+                self._send_json(403, {"ok": False, "error": "cross_origin_userscript_blocked"})
+                return
+            try:
+                self.send_response(204)
+                self.send_header("Access-Control-Allow-Origin", origin_hdr)
+                self.send_header("Vary", "Origin")
+                self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+                self.send_header(
+                    "Access-Control-Allow-Headers",
+                    "Content-Type, If-Modified-Since, Cache-Control, Pragma, X-Netflix-4K-Companion, X-Streaming-HDR-Companion",
+                )
+                self.send_header("Access-Control-Max-Age", "7200")
+                self.send_header("Access-Control-Allow-Private-Network", "true")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError, ConnectionError, TimeoutError, OSError):
+                pass
+            return
+
         origin_hdr = self._validate_security_gates(require_custom_header=False)
         if not origin_hdr:
             return
@@ -4043,10 +4083,10 @@ class CompanionLoopbackHttpHandler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Private-Network", "true")
             self.send_header("Content-Length", "0")
             self.end_headers()
-        except (BrokenPipeError, ConnectionError, TimeoutError, OSError):
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError, ConnectionError, TimeoutError, OSError):
             pass
 
-    def _try_serve_top_level_userscript(self, path_clean: str) -> bool:
+    def _try_serve_top_level_userscript(self, path_clean: str, head_only: bool = False) -> bool:
         if path_clean != "/userscripts" and not path_clean.startswith("/userscripts/"):
             return False
         if self.client_address[0] != "127.0.0.1":
@@ -4070,7 +4110,7 @@ class CompanionLoopbackHttpHandler(BaseHTTPRequestHandler):
             return True
         # Only serve on direct browser navigation / Tampermonkey internal fetch (no untrusted cross-site Origin)
         origin_hdr = (self.headers.get("Origin") or "").strip()
-        if origin_hdr and not origin_hdr.startswith("chrome-extension://"):
+        if origin_hdr and not is_allowed_extension_origin(origin_hdr):
             self._send_json(403, {"ok": False, "error": "cross_origin_userscript_blocked"})
             return True
         base_dir = os.path.dirname(os.path.abspath(__file__))
@@ -4085,11 +4125,26 @@ class CompanionLoopbackHttpHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/javascript; charset=utf-8")
             self.send_header("Content-Length", str(len(raw_js)))
             self.send_header("Cache-Control", "no-store")
+            if origin_hdr:
+                self.send_header("Access-Control-Allow-Origin", origin_hdr)
+                self.send_header("Vary", "Origin")
+                self.send_header("Access-Control-Allow-Private-Network", "true")
             self.end_headers()
-            self.wfile.write(raw_js)
+            if not head_only:
+                self.wfile.write(raw_js)
         except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError, ConnectionError, TimeoutError, OSError):
             pass
         return True
+
+    def do_HEAD(self) -> None:
+        path_clean = self._clean_request_path(self.path)
+        if not path_clean:
+            self.close_connection = True
+            self._send_json(400, {"ok": False, "error": "invalid_path"})
+            return
+        if self._try_serve_top_level_userscript(path_clean, head_only=True):
+            return
+        self._send_json(405, {"ok": False, "error": "method_not_allowed"})
 
     def _read_bounded_request_body(self, max_bytes: int = 2048) -> tuple[bytes | None, str | None]:
         te_hdr = (self.headers.get("Transfer-Encoding") or "").strip().lower()

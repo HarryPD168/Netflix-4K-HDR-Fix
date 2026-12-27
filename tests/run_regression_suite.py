@@ -627,8 +627,39 @@ def gate_04_multithreaded_http_security_and_fuzz_stress() -> dict:
         for us_name in companion.SERVABLE_USERSCRIPTS:
             st_ok_us, _, raw_us = _raw_http("GET", f"/userscripts/{us_name}", {})
             assert st_ok_us == 200 and b"==UserScript==" in raw_us
-            st_ext_us, _, _ = _raw_http("GET", f"/userscripts/{us_name}", {"Origin": "chrome-extension://dhdgffkkebhmkfjojejmpbldmpobfkfo"})
-            assert st_ext_us == 200
+            st_head_us, hdr_head_us, raw_head_us = _raw_http("HEAD", f"/userscripts/{us_name}", {})
+            assert st_head_us == 200 and raw_head_us == b"" and int(hdr_head_us.get("content-length") or "0") == len(raw_us)
+            for ext_orig in (
+                "chrome-extension://dhdgffkkebhmkfjojejmpbldmpobfkfo",
+                "extension://iikmkjmpaadaobahmlepeloendndfphd",
+                "moz-extension://12345678-1234-1234-1234-123456789abc",
+            ):
+                st_opt_ext, hdr_opt_ext, _ = _raw_http(
+                    "OPTIONS",
+                    f"/userscripts/{us_name}",
+                    {
+                        "Origin": ext_orig,
+                        "Access-Control-Request-Method": "GET",
+                        "Access-Control-Request-Private-Network": "true",
+                    },
+                )
+                assert (
+                    st_opt_ext == 204
+                    and hdr_opt_ext.get("access-control-allow-origin") == ext_orig
+                    and hdr_opt_ext.get("access-control-allow-private-network") == "true"
+                ), f"Extension OPTIONS failed for {ext_orig}: {st_opt_ext} {hdr_opt_ext}"
+                st_ext_us, hdr_ext_us, _ = _raw_http("GET", f"/userscripts/{us_name}", {"Origin": ext_orig})
+                assert (
+                    st_ext_us == 200
+                    and hdr_ext_us.get("access-control-allow-origin") == ext_orig
+                    and hdr_ext_us.get("access-control-allow-private-network") == "true"
+                ), f"Extension GET failed for {ext_orig}: {st_ext_us} {hdr_ext_us}"
+            st_xorig_opt, _, _ = _raw_http(
+                "OPTIONS",
+                f"/userscripts/{us_name}",
+                {"Origin": "https://www.netflix.com", "Access-Control-Request-Method": "GET"},
+            )
+            assert st_xorig_opt == 403
             st_xorig_us, _, _ = _raw_http("GET", f"/userscripts/{us_name}", {"Origin": "https://www.netflix.com"})
             assert st_xorig_us == 403
 

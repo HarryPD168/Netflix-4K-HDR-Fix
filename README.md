@@ -16,8 +16,8 @@
 | **`Netflix_4K_控制中心.cmd`** | `v4.0` 主入口 | **日常交互主入口**（优先调用内置便携 `runtime\python.exe`，自动回退系统 Python；支持任意目录命令行调用）。 |
 | **`netflix_4k_ctl.py`** | `v4.0` 核心控制 | `<1s` 8 层全栈深度体检 (`--doctor`)、状态巡检 (`--status`)、观影/虚拟屏模式切换、`PT0S` 永不限时任务编排、双油猴脚本一键安装 (`--install-userscripts`)。 |
 | **`netflix_win10_dcomp_companion.py`** | `v4.0` 后台守护 | `25ms` 纯网页渲染器 (`RENDERER_WEB`) 2-Hook DComp 内存补丁 + PE64 动态特征码引擎 + 右下角系统托盘 (`Ctrl+Alt+H`) + HDR 观影租约自动回 SDR + 本地 MKV/MP4 HDR 原盘嗅探 + `:18924` 多平台安全接口。 |
-| **`Netflix_Win10_4K_HDR_Fix.user.js`** | `v3.0.0` 核心脚本 | **Netflix 专属底层脚本**：Win10 4K/HDR10/Atmos 能力协商、三锚点 DComp 闸门、连分数 `4px` 晶格、多集单实例 `SL3000` 复用、切屏前交换链安全释放与退出自动还原 SDR 租约。 |
-| **`Streaming_HDR_Assistant.user.js`** | `v1.0.0` 跨平台脚本 | **跨平台 HDR/画质助手**：适配 **YouTube / Bilibili / 腾讯视频网页 / 夸克网盘网页**，零篡改 MSE 字节流，自动识别片源真 HDR10/杜比/SDR 母带、一键切 HDR（看完自动回 SDR）及 SDR 防发灰保护。 |
+| **`Netflix_Win10_4K_HDR_Fix.user.js`** | `v3.0.1` 核心脚本 | **Netflix 专属底层脚本**：Win10 4K/HDR10/Atmos 能力协商、三锚点 DComp 闸门、连分数 `4px` 晶格、多集单实例 `SL3000` 复用、切屏前交换链安全释放与退出自动还原 SDR 租约。 |
+| **`Streaming_HDR_Assistant.user.js`** | `v1.0.1` 跨平台脚本 | **跨平台 HDR/画质助手**：适配 **YouTube / Bilibili / 腾讯视频网页 / 夸克网盘网页**，零篡改 MSE 字节流，自动识别片源真 HDR10/杜比/SDR 母带、一键切 HDR（看完自动回 SDR）及 SDR 防发灰保护。 |
 | **`toggle_virtual_displays.py`** | `v4.0` 拓扑管理 | 原生 Win32 `SetupAPI` + `CfgMgr32` 虚拟显示适配器（`ROOT\*` / `SWD\*` / `UMB\*`）识别与开关，内置 3 层 `PCI\*` 物理显卡硬锁保护。 |
 | **`start_netflix_4k_companion.cmd`** | `v4.0` 快捷启动 | 执行机器码与动态特征码自检 (`--self-test`) 后重启守护进程与系统托盘。 |
 | **`tools/build_portable_release.py`** | `v4.0` 便携打包 | 拉取 Python 官方数字签名 `python-embed-amd64` 构建免装 Python、零防毒误报的绿色便携发布包 (`.zip` + `.sha256`)。 |

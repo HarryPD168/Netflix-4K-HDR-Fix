@@ -5,8 +5,8 @@
  * Headless Node.js `vm` Functional, Security & Hot-Path Performance Harness
  * =========================================================================
  * Executes deterministic, zero-network, virtual-clock behavioral & performance gates for:
- *   - Gate 9 : `Netflix_Win10_4K_HDR_Fix.user.js` (`v3.0.0`)
- *   - Gate 10: `Streaming_HDR_Assistant.user.js` (`v1.0.0`)
+ *   - Gate 9 : `Netflix_Win10_4K_HDR_Fix.user.js` (`v3.0.1`)
+ *   - Gate 10: `Streaming_HDR_Assistant.user.js` (`v1.0.1`)
  *
  * Usage:
  *   node tests/js_harness_runner.js --gate=all [--json]
@@ -1264,7 +1264,7 @@ async function runGate9NetflixUserscript() {
     compiled.runInContext(env.context);
     await env.flushMicrotasks();
 
-    assert.strictEqual(env.win.__NF4K_SL3000_ACTIVE__, "v3.0.0", "Expected __NF4K_SL3000_ACTIVE__ == v3.0.0");
+    assert.strictEqual(env.win.__NF4K_SL3000_ACTIVE__, "v3.0.1", "Expected __NF4K_SL3000_ACTIVE__ == v3.0.1");
     assert.strictEqual(env.localStorage.getItem("nf4k_range_pref"), "force_sdr", "Legacy localStorage range_pref not migrated");
     assert.strictEqual(env.localStorage.getItem(legacyPrefKey), null, "Legacy localStorage key must be deleted after migration");
     assert.ok(
@@ -1466,9 +1466,11 @@ async function runGate10StreamingAssistant() {
     });
 
     compiled.runInContext(ytEnv.context);
+    assert.strictEqual(ytEnv.win.__WIN10_STREAMING_HDR_ASSISTANT__, "v1.0.1", "Expected __WIN10_STREAMING_HDR_ASSISTANT__ == v1.0.1");
     // Singleton re-entry check
     const ytFetchRef = ytEnv.win.fetch;
     compiled.runInContext(ytEnv.context);
+    assert.strictEqual(ytEnv.win.__WIN10_STREAMING_HDR_ASSISTANT__, "v1.0.1", "Expected __WIN10_STREAMING_HDR_ASSISTANT__ == v1.0.1");
     assert.strictEqual(ytEnv.win.fetch, ytFetchRef, "Assistant singleton guard failed on second evaluation");
 
     await ytEnv.advanceTimeAsync(60);
