@@ -1,0 +1,123 @@
+# Netflix & 跨平台流媒体 Windows 10 4K HDR10 / Dolby Atmos 硬件直通与桌面联动套件 (`v4.0`)
+
+本套件是一套**完全自包含、零第三方 Python 依赖、零系统/浏览器磁盘文件修改**的独立工程项目，专为 **Windows 10 / 11 + Microsoft Edge / Netflix PWA + 支持 PlayReady SL3000 硬件 DRM 的独立/核心显卡（AMD / NVIDIA / Intel）** 打造：
+
+1. **彻底根治 Windows 10 Netflix 4K 报错**：闭合 `mfsvr.dll` 硬件保护双向 DComp 竞态（彻底消除 `D7361-1253-887A0001`、`D7361-1254-8007139F`、`D7353-5101`、`D7355-1204`、`E100`），满血解锁 **`3840×2160` 4K UHD HEVC Main10 + 真 10-bit HDR10 + `768 kbps` Dolby Atmos 全景声 / `640 kbps` 5.1 环绕声**。
+2. **保守半自动「观影 HDR 租约 + 退出自动回原生 SDR」**：绝不在浏览网页时意外自动黑屏切 HDR；一旦在观影时点击 **`⚡ 一键开启系统 HDR`**（或双击托盘 / 按 **`Ctrl + Alt + H`**），后台自动建立观影 HDR 租约——**连续追剧切下一集防抖保持不闪屏，看完退出播放页、关闭标签页或关闭本地播放器后自动还原纯净原生 SDR 桌面**！
+3. **跨平台流媒体与本地原盘全覆盖**：新增轻量跨平台助手脚本与本地容器嗅探器，支持 **YouTube、Bilibili、腾讯视频（网页 + PC 客户端 `10-bit SDR` 防发灰保护）、夸克网盘（网页 + 客户端）** 以及 **Windows 媒体播放器 / PotPlayer / MPV / VLC / MPC** 本地 4K HDR10 / 杜比视界原盘联动。
+4. **原生右下角系统托盘（System Tray）与免装 Python 便携分发**：守护进程内置零依赖 Win32 托盘图标与快捷菜单，静默过滤 `--extension-process` 浏览器扩展背景进程（零无效补丁与日志噪音），并提供官方数字签名嵌入式 Python 一键便携打包器（零杀软误报、新电脑解压即用）。
+
+---
+
+## 1. 项目目录结构
+
+| 路径 | 版本 / 类型 | 核心职责说明 |
+| :--- | :--- | :--- |
+| **`Netflix_4K_控制中心.cmd`** | `v4.0` 主入口 | **日常交互主入口**（优先调用内置便携 `runtime\python.exe`，自动回退系统 Python；支持任意目录命令行调用）。 |
+| **`netflix_4k_ctl.py`** | `v4.0` 核心控制 | `<1s` 8 层全栈深度体检 (`--doctor`)、状态巡检 (`--status`)、观影/虚拟屏模式切换、`PT0S` 永不限时任务编排、双油猴脚本一键安装 (`--install-userscripts`)。 |
+| **`netflix_win10_dcomp_companion.py`** | `v4.0` 后台守护 | `25ms` 纯网页渲染器 (`RENDERER_WEB`) 2-Hook DComp 内存补丁 + PE64 动态特征码引擎 + 右下角系统托盘 (`Ctrl+Alt+H`) + HDR 观影租约自动回 SDR + 本地 MKV/MP4 HDR 原盘嗅探 + `:18924` 多平台安全接口。 |
+| **`Netflix_Win10_4K_HDR_Fix.user.js`** | `v3.0.0` 核心脚本 | **Netflix 专属底层脚本**：Win10 4K/HDR10/Atmos 能力协商、三锚点 DComp 闸门、连分数 `4px` 晶格、多集单实例 `SL3000` 复用、切屏前交换链安全释放与退出自动还原 SDR 租约。 |
+| **`Streaming_HDR_Assistant.user.js`** | `v1.0.0` 跨平台脚本 | **跨平台 HDR/画质助手**：适配 **YouTube / Bilibili / 腾讯视频网页 / 夸克网盘网页**，零篡改 MSE 字节流，自动识别片源真 HDR10/杜比/SDR 母带、一键切 HDR（看完自动回 SDR）及 SDR 防发灰保护。 |
+| **`toggle_virtual_displays.py`** | `v4.0` 拓扑管理 | 原生 Win32 `SetupAPI` + `CfgMgr32` 虚拟显示适配器（`ROOT\*` / `SWD\*` / `UMB\*`）识别与开关，内置 3 层 `PCI\*` 物理显卡硬锁保护。 |
+| **`start_netflix_4k_companion.cmd`** | `v4.0` 快捷启动 | 执行机器码与动态特征码自检 (`--self-test`) 后重启守护进程与系统托盘。 |
+| **`tools/build_portable_release.py`** | `v4.0` 便携打包 | 拉取 Python 官方数字签名 `python-embed-amd64` 构建免装 Python、零防毒误报的绿色便携发布包 (`.zip` + `.sha256`)。 |
+| **`tests/run_regression_suite.py`** | `v4.0` 回归门禁 | 8 大离线回归与隐私脱敏门禁测试（机器码、RVA、扩展隔离、多平台 CORS、HDR 租约状态机、MKV/MP4 HDR 容器嗅探、双脚本语法与打包校验）。 |
+
+> *注：运行期自动生成的 `companion_daemon.log`（`512 KB` 自动轮转）、`rva_cache.json`、`virtual_display_state.json`、`companion_prefs.json` 均已纳入 `.gitignore` 隔离，且全项目启用 `-B` 零 `__pycache__` 保护。*
+
+---
+
+## 2. 日常使用、系统托盘与快捷键速查
+
+### 2.1 右下角系统托盘（System Tray）与全局热键
+后台守护启动后，Windows 右下角通知区域会常驻动态状态图标（悬停可查看当前显示器 HDR/租约与渲染补丁状态）：
+- **图标颜色含义**：
+  - **青蓝 `4K`**：原生 SDR 桌面就绪（日常浏览、办公与观看 10-bit SDR 视频色准最佳）。
+  - **琥珀金 `HD`（带绿点）**：观影 HDR10 租约生效中（退出播放页或关闭本地播放器后将**自动切回原生 SDR**）。
+  - **紫蓝 `HD`**：手动常驻 HDR10 模式（不自动还原）。
+  - **红点告警**：检测到虚拟显卡未停用或 Edge GPU 进程降级，左键点开菜单即可一键修复。
+- **快捷交互**：
+  - **左键 / 右键单击托盘图标**：打开完整中文快捷控制菜单（开关观影 HDR、开关「退出自动回 SDR」、切换观影/虚拟屏模式、一键安装双油猴脚本、满血重启 Edge、弹窗查看 `--doctor` 体检报告）。
+  - **双击托盘图标** 或 按全局热键 **`Ctrl + Alt + H`**（可在托盘菜单随时开关）：一键开启/关闭「带退出自动回 SDR 租约的观影 HDR10」（若当前正打开本地播放器看 HDR 原盘，租约自动绑定该播放器进程，关播放器即回 SDR）。
+
+### 2.2 网页端（Netflix / YouTube / B站 / 腾讯 / 夸克）操作与快捷键
+
+| 快捷键 / 网页按钮 | 功能说明 |
+| :--- | :--- |
+| **`⚡ 一键开启系统 HDR (退出自动回 SDR)`** | 当片源具备真 HDR10 / 杜比母带而当前桌面为 SDR 时浮现：零 UAC 弹窗安全释放交换链并开启系统 HDR，自动刷新拉取 4K HDR 流；**连续追剧切集保持 HDR 不闪黑，退出播放后自动切回原生 SDR**。 |
+| **`⚡ 一键切回原生 SDR`** | 在观看仅 SDR 母带片源而系统处于手动常驻 HDR 时浮现，一键退回原生 SDR 消除暗部发灰（若处于自动 HDR 租约下打开腾讯/夸克 SDR 视频，会自动无感退回 SDR）。 |
+| **`Alt + Q`** | 在 Netflix、YouTube、B站、腾讯、夸克播放页通用：循环切换右上角状态胶囊 **「精简状态（开播自动淡出）」→「完整底层诊断」→「完全隐藏」**。 |
+| **`Alt + H`**（Netflix 专属） | 在系统开启 HDR 时，动态切换 Netflix 双母带片源拉流策略：**「自动优先 4K HDR10 流」↔「强制锁定 4K SDR 流」**。 |
+| **`🔄 一键重启 Netflix 恢复 4K 硬件加速`** | 仅当 Edge GPU 进程崩溃降级时自动浮现：专为无地址栏 Netflix PWA 设计，一键挂载 `--disable-gpu-process-crash-limit` 恢复满血硬件加速并回到当前剧集。 |
+| **`Ctrl + Alt + Shift + D`** | Netflix 官方内置流媒体统计面板（查看实时 `3840×2160` 码率、VMAF、音轨通道与 `HDR support`）。 |
+
+### 2.3 控制中心 (`Netflix_4K_控制中心.cmd`) 菜单与命令行
+双击 **`Netflix_4K_控制中心.cmd`** 打开中文交互式面板（选项 `[1] ~ [8]`），或直接在任意目录调用命令行：
+```bat
+Netflix_4K_控制中心.cmd --doctor
+Netflix_4K_控制中心.cmd --status
+Netflix_4K_控制中心.cmd --restart-companion
+Netflix_4K_控制中心.cmd --install-userscripts
+Netflix_4K_控制中心.cmd --restart-edge
+Netflix_4K_控制中心.cmd --test
+```
+
+---
+
+## 3. 全平台观影联动策略速查
+
+| 平台 / 播放器场景 | 自动识别与联动行为 | 最佳画质 / 音质体验 |
+| :--- | :--- | :--- |
+| **Netflix（有 HDR / 杜比母带）** | 详情页与播放页提示 HDR 母带 → 点击 `⚡ 一键开启系统 HDR` 建立租约 → 追剧切集保持 → **退出 `/watch` 或关窗自动回 SDR** | `3840×2160` 4K HDR10 (`hevc-hdr-main10-L51`) + `768 kbps` Dolby Atmos / `640 kbps` 5.1 |
+| **Netflix（仅 4K SDR / 1080p SDR 母带）** | 详情页自动标明 `仅 4K SDR (无HDR母带)`；原生 SDR 桌面下直出纯正伽马与纯黑 | `3840×2160` 10-bit SDR (`hevc-main10-L51`) |
+| **YouTube / Bilibili（4K HDR10 / 真彩 HDR / 杜比）** | `Streaming_HDR_Assistant` 自动探测 `SMPTEST2084` / `HLG` / B站 `125/126` 母带，提示一键开 HDR（保留当前播放秒数续播），**退回普通视频或关页自动回 SDR** | YouTube `4K60 HDR (VP9.2 / AV1 10-bit)` · B站 `4K 真彩 HDR / 杜比视界 & 全景声` |
+| **腾讯视频 / 夸克网盘（`臻彩MAX` / `10-bit SDR`）** | 网页端与桌面进程感知识别 `BT.709 SDR`：若存在上一段观影遗留的 HDR 租约，**自动退回原生 SDR 防暗部发灰** | 原生 SDR 桌面通透直出高码率 10-bit SDR |
+| **本地播放器（Media Player / PotPlayer / MPV / VLC）** | 纯标准库二进制嗅探 `.mkv` (`EBML Colour PQ/HLG`) 与 `.mp4` (`colr nclx / dvcC`) 头：遇真 HDR 原盘在 SDR 桌面弹出托盘轻提示，点通知或按 `Ctrl+Alt+H` 即开 HDR，**关播放器自动回 SDR** | 满血本地 4K HDR10 / 杜比视界硬解直通 |
+| **UU远程 (`GameViewerService`) 日常远控** | 普通物理桌面远控采用 `IDXGIOutputDuplication` 采集，停用 `ROOT\DISPLAY` 虚拟显卡后仍 24/7 随时可连 | 与 Netflix 4K `SL3000` 零冲突共存 |
+
+---
+
+## 4. 底层核心架构摘要
+
+1. **Windows 10 `mfsvr.dll` 双向 DComp 硬件保护竞态闭合（纯网页渲染器精确隔离）**：
+   - Windows 10 `mfsvr.dll` 在 `SL3000` 硬件保护重建阶段存在双向死锁：目标矩形过晚到达触发 `0x887A0001`，DComp 表面过早请求触发 `0x8007139F`。
+   - `Companion v4.0` 严格跳过 `MF_CDM`、`GPU`、`Browser` 以及所有 `--extension-process` 浏览器扩展进程（零无效系统调用、零扩展唤醒日志噪音），仅在 `RENDERER_WEB` 网页渲染进程的 `msedge.dll` `.text` 尾部对齐填充区写入 192 字节双跳板（写后立即恢复 `0x20 PAGE_EXECUTE_READ`）：**Hook #1 (`OnVideoNaturalSizeChange`)** 预置 `64×36` 哨兵矩形消除 `0x887A0001`；**Hook #2 (`InitializeDCOMP`)** 单次延迟 `200 ms` 消除 `0x8007139F` 并重装 `[+0x84]=0` 确保真实窗口尺寸零延迟同步。
+2. **零版本锁定 PE64 动态特征码引擎**：
+   - 通过 `mmap` 动态扫描当前渲染进程加载的 `msedge.dll` `.text` / `.pdata` / `.rdata`，自动推导全部 7 处锚点 RVA 与结构体偏移（冷扫 `~250 ms`，`rva_cache.json` 命中 `<0.3 ms`），Edge 静默更新后零重启自动适配。
+3. **跨平台安全回环控制桥 (`127.0.0.1:18924`) 与防抖租约状态机 (`HdrLeaseManager`)**：
+   - 实施 5 层防 CSRF + Chromium Private Network Access (`PNA`) 校验，严格校验多平台 HTTPS Origin 白名单与自定义请求头。
+   - 租约状态机区分「播前预热宽限（`90s`）」、「连续追剧切集宽限（`18s`）」、「SDR 覆盖快退（`3.5s`）」与「本地播放器进程生命周期绑定（`2.5s`）」，并与手动 `Win+Alt+B` 互不抢占。
+4. **纯标准库 MKV / MP4 HDR 元数据嗅探与原生 Win32 GDI 托盘**：
+   - 内置 `<1 ms` ISO-BMFF (`moov/stsd/colr/dvcC/mdcv`) 与 Matroska EBML (`0x55B0 Colour / 0x55BA TransferCharacteristics`) 头解析器（支持 `moov` 后置大体积原盘 `O(1)` 跳转）；内置 `CreateDIBSection` 动态图标渲染与 `TaskbarCreated` 资源管理器重启自愈。
+
+---
+
+## 5. 新电脑部署、构建免装 Python 便携包、目录搬迁与彻底卸载
+
+### 5.1 常规部署（已装 Python 3.10+ 的电脑，4 步完成）
+1. **系统组件**：确认已从 Microsoft Store 安装「HEVC 视频扩展」（以及可选的「Dolby Access」开启 *Dolby Atmos for Headphones*）。
+2. **Edge 设置**：确认 `edge://settings/system` 开启「使用图形加速」，`edge://flags/#edge-playready-drm-win10` 设为 `Enabled`，并安装 **Tampermonkey** 扩展。
+3. **启动守护与观影模式**：双击 **`Netflix_4K_控制中心.cmd`**，依次输入 **`4`**（注册 `PT0S` 永不限时守护与托盘）、**`1`**（停用冲突虚拟显卡）。
+4. **一键安装双油猴脚本**：在控制中心输入 **`7`**（或右键托盘点「🌐 一键安装 / 更新浏览器双油猴脚本」），在弹出的两个 Tampermonkey 标签页点击安装即可（如早先装过旧版脚本，请在 Tampermonkey 面板关闭或删除旧条目）。
+
+### 5.2 构建免装 Python 绿色便携分发包（供无 Python 环境电脑解压即用）
+在开发机执行以下命令，打包器会自动下载 Python 官方数字签名 `python-3.12.10-embed-amd64.zip`（零 PyInstaller/Nuitka 杀软误报）并生成独立 `.zip` 发布包：
+```bat
+python -B tools\build_portable_release.py
+```
+生成的便携包位于 `dist\Netflix-4K-HDR-Fix-v4.0-Portable-Win10-x64.zip`（含 `.sha256` 校验文件与 `一键安装部署_Install.cmd`），在任何 Windows 10/11 x64 电脑解压即可直接运行，无需安装 Python。
+
+### 5.3 任意盘符自由搬迁
+所有脚本均采用 `%~dp0` / `SCRIPT_DIR` 动态相对路径：将文件夹**整体移动**到任意新路径（如 `D:\Apps\Netflix-4K-HDR-Fix\`）后，双击一次新目录下的 **`Netflix_4K_控制中心.cmd`** 按 **`4`** 回车，即可自动将计划任务与登录自启重绑至新位置。
+
+### 5.4 彻底卸载与 100% 原生状态还原
+本套件从未修改任何系统 DLL 或浏览器磁盘文件：
+1. （可选）双击 `Netflix_4K_控制中心.cmd` 输入 **`2`** 恢复虚拟显示适配器。
+2. 在 `cmd.exe` 执行以下命令还原渲染器内存并移除自启任务：
+   ```bat
+   python -B "%USERPROFILE%\Desktop\Netflix-4K-HDR-Fix\netflix_win10_dcomp_companion.py" --unpatch
+   schtasks /End /TN "NetflixWin10DcompCompanion"
+   schtasks /Delete /F /TN "NetflixWin10DcompCompanion"
+   reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v "NetflixWin10DcompCompanion" /f
+   ```
+3. 在 Tampermonkey 删除两个脚本并删除本项目文件夹即可，零任何系统或注册表残留。
