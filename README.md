@@ -1,34 +1,45 @@
-# Netflix 4K HDR Fix for Windows 10
+# Netflix 4K HDR Fix (Windows 10 & Windows 11)
 
-修复 Windows 10 Edge 播放 Netflix 4K HDR10 / 杜比全景声报错，支持网页一键开 HDR、看完自动切回 SDR（免装 Python，解压即用）。
+修复 Windows 10 / 11 下 Edge 播放 Netflix 4K HDR10 / 杜比全景声报错，支持多平台网页一键开 HDR、看完自动切回 SDR（免装 Python，解压即用）。
 
 [![CI](https://github.com/HarryPD168/Netflix-4K-HDR-Fix/actions/workflows/ci.yml/badge.svg)](https://github.com/HarryPD168/Netflix-4K-HDR-Fix/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/HarryPD168/Netflix-4K-HDR-Fix?display_name=tag&logo=github)](https://github.com/HarryPD168/Netflix-4K-HDR-Fix/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Windows 10 / 11 x64](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0078D6?logo=windows)](https://github.com/HarryPD168/Netflix-4K-HDR-Fix/releases/latest)
 
-在 Windows 10 上用 Microsoft Edge（或新版 Netflix 应用）看 4K，经常会遇到 `D7361-1253`、`D7361-1254`、`D7353-5101` 或切屏后的 `E100` 报错，画质也会被悄悄锁回 1080p；另外每次看 HDR 影片还得手动去系统设置开关 HDR，看完忘了关，整个桌面和普通网页就会泛白发灰。
+在 **Windows 10 / Windows 11** 上用 Microsoft Edge（或新版 Netflix 桌面应用）看 4K，经常会遇到两类糟心问题：一是 Windows 10 容易报 `D7361-1253`、`D7361-1254`、`D7353-5101`，或者在 Win10 / Win11 切换 HDR 与虚拟显示器时撞上 `E100` 报错、画质被悄悄锁回 1080p；二是每次看 HDR 影片都得手动去系统设置开关 HDR，看完忘了关，整个桌面和普通网页就会泛白发灰。
 
-这个小工具在不修改任何系统 DLL 和浏览器文件的前提下，把这两件麻烦事一次解决：后台服务负责消除 Windows 10 硬件 DRM 播放报错，网页右上角提供「一键开启 HDR，看完自动切回 SDR」按钮，顺带支持 YouTube、B站、腾讯视频、夸克网盘和本地播放器。
+这个小工具在不修改任何系统 DLL 和浏览器磁盘文件的前提下，同时支持 **Windows 10 与 Windows 11（21H2 ~ 24H2）**：后台服务负责消除硬件 DRM 报错与虚拟显卡冲突，网页右上角提供「一键开启 HDR，看完自动切回 SDR」按钮，并顺带覆盖 YouTube、B站、腾讯视频、夸克网盘和本地播放器。
 
 <details>
 <summary><strong>English Quick Start (Click to expand)</strong></summary>
 
 <br>
 
-Watching Netflix 4K on Windows 10 in Microsoft Edge (or the Netflix PWA) frequently fails with `D7361`, `D7353`, or `E100` hardware DRM / DisplayPort HDCP handshaking errors, or forces you to toggle Windows HDR on and off by hand. This lightweight, zero-disk-modification tool fixes Windows 10 Edge PlayReady SL3000 4K HDR10 + Dolby Atmos playback and adds a mouse-only **"Enable HDR & auto-restore SDR when done"** button across Netflix, YouTube, Bilibili, Tencent Video, Quark Drive, and local media players.
+Watching Netflix 4K on **Windows 10 or Windows 11** in Microsoft Edge (or the Netflix PWA) often hits `D7361`, `D7353`, or `E100` hardware DRM / DisplayPort HDCP handshaking errors, or forces you to toggle Windows HDR on and off manually. This lightweight, zero-disk-modification tool unlocks Edge PlayReady SL3000 4K HDR10 + Dolby Atmos playback on Win10/11 and adds a mouse-only **"Enable HDR & auto-restore SDR when done"** button across Netflix, YouTube, Bilibili, Tencent Video, Quark Drive, and local media players.
 
-1. **Prerequisites**: Install **HEVC Video Extensions** from Microsoft Store, enable hardware acceleration and `edge://flags/#edge-playready-drm-win10` (`Enabled`) in Edge, and install the **Tampermonkey** extension.
-2. **Download & Run (No Python required)**: Grab **`Netflix-4K-HDR-Fix-v4.1-Portable-Win10-x64.zip`** from [**GitHub Releases**](https://github.com/HarryPD168/Netflix-4K-HDR-Fix/releases/latest) (bundles official Microsoft-signed embeddable Python), extract it anywhere, and double-click **`一键安装部署_Install.cmd`**.
+1. **Prerequisites**: Install **HEVC Video Extensions** from Microsoft Store, enable hardware acceleration in Edge (on Win10 also set `edge://flags/#edge-playready-drm-win10` to `Enabled`; on Win11 it is enabled by default), and install **Tampermonkey**.
+2. **Download & Run (No Python required)**: Grab **`Netflix-4K-HDR-Fix-v4.1-Portable-Win10-x64.zip`** from [**GitHub Releases**](https://github.com/HarryPD168/Netflix-4K-HDR-Fix/releases/latest) (works on both Windows 10 & Windows 11 x64; bundles official Microsoft-signed embeddable Python), extract it anywhere, and double-click **`一键安装部署_Install.cmd`**.
 3. **Install Userscripts**: Click **Install** on the two Tampermonkey tabs that open in Edge. Open Netflix and enjoy `3840×2160` HDR10 + Dolby Atmos.
 
 </details>
 
 ---
 
-## 30 秒快速上手（免装 Python 绿色版）
+## 系统与浏览器支持范围
 
-**安装前确认一次即可**：Microsoft Store 已安装「HEVC 视频扩展」（需要全景声可装 Dolby Access）；Edge 开启硬件加速、在 `edge://flags/#edge-playready-drm-win10` 设为 `Enabled`，并装好 **Tampermonkey（篡改猴）** 扩展。
+| 浏览器 / 环境 | Netflix 4K HDR10 & 全景声 | YouTube / B站 / 腾讯 / 夸克（一键切 HDR & 看完自动回 SDR） | 说明 |
+| :--- | :--- | :--- | :--- |
+| **Microsoft Edge / Netflix 桌面应用**（Win10 & Win11） | **完整支持** | **完整支持** | 唯一内置微软官方 `PlayReady SL3000` 完整硬件 DRM 接口的 Chromium 浏览器，看 Netflix 4K 必选。 |
+| **Chrome / Brave / Vivaldi 等**（Win10 & Win11） | 不支持（最高 1080p） | **支持**（安装 `Streaming_HDR_Assistant.user.js` 即可） | Chrome 官方未内置微软闭源 PlayReady 模块（仅有软件级 Widevine L3），Netflix 服务器端硬性限制 1080p。 |
+| **Mozilla Firefox**（Win10 & Win11） | 暂未适配（建议使用 Edge） | **支持**（安装 `Streaming_HDR_Assistant.user.js` 即可） | 跨平台 HDR 切换与退出自动回 SDR 可直接在 Firefox 使用；Netflix 4K 硬件链路目前针对 Edge 深度适配。 |
+| **本地播放器**（PotPlayer / 媒体播放器 / MPV / VLC） | — | **支持**（识别本地 MKV/MP4 HDR 原盘，关播放器自动回 SDR） | 无需装任何播放器插件，后台自动按文件头识别 HDR10 / 杜比视界原盘。 |
+
+---
+
+## 30 秒快速上手（免装 Python 绿色版 · Win10 / Win11 通用）
+
+**安装前确认一次即可**：Microsoft Store 已安装「HEVC 视频扩展」（需要全景声可装 Dolby Access）；Edge 开启硬件加速，装好 **Tampermonkey（篡改猴）** 扩展（Windows 10 用户请在 `edge://flags/#edge-playready-drm-win10` 设为 `Enabled`；Windows 11 默认已开启，搜不到该项直接跳过即可）。
 
 1. 前往 [**Releases 页面**](https://github.com/HarryPD168/Netflix-4K-HDR-Fix/releases/latest) 下载 **`Netflix-4K-HDR-Fix-v4.1-Portable-Win10-x64.zip`**，解压到电脑任意固定位置。
 2. 双击运行文件夹里的 **`一键安装部署_Install.cmd`**（会自动启动后台守护与右下角托盘图标，并按提示停用冲突的虚拟显示器）。
