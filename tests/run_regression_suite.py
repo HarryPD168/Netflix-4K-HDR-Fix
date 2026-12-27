@@ -726,6 +726,64 @@ def gate_04_multithreaded_http_security_and_fuzz_stress() -> dict:
             and companion.load_companion_prefs()["auto_enable_hdr"] is False
         ), f"POST /prefs disable auto_enable_hdr failed: {st_pr_off} {obj_pr_off}"
 
+        # Local visual installer hub (`GET /install`) & single-browser launcher checks
+        st_inst, hdr_inst, raw_inst = _raw_http("GET", "/install?browser=chrome", {})
+        inst_html = raw_inst.decode("utf-8", errors="replace")
+        assert (
+            st_inst == 200
+            and "text/html" in (hdr_inst.get("content-type") or "")
+            and hdr_inst.get("x-frame-options") == "DENY"
+            and "default-src 'none'" in (hdr_inst.get("content-security-policy") or "")
+            and 'data-browser-hint="chrome"' in inst_html
+            and "Netflix_Win10_4K_HDR_Fix.user.js" in inst_html
+            and "Streaming_HDR_Assistant.user.js" in inst_html
+            and "triggerInstall(" in inst_html
+        ), f"GET /install?browser=chrome failed: {st_inst} {hdr_inst}"
+        st_inst_head, hdr_inst_head, raw_inst_head = _raw_http("HEAD", "/install?browser=chrome", {})
+        assert (
+            st_inst_head == 200
+            and raw_inst_head == b""
+            and int(hdr_inst_head.get("content-length") or "0") == len(raw_inst)
+        ), f"HEAD /install failed: {st_inst_head} {hdr_inst_head}"
+        st_inst_rebind, _, _ = _raw_http("GET", "/install", {"Host": f"rebind.attacker.com:{port}"})
+        assert st_inst_rebind == 403, f"DNS-rebinding Host on /install was not blocked: {st_inst_rebind}"
+        for bad_inst_orig in ("https://evil.example", "https://www.netflix.com"):
+            st_inst_xo, _, _ = _raw_http("GET", "/install", {"Origin": bad_inst_orig})
+            assert st_inst_xo == 403, f"Cross-origin /install from {bad_inst_orig} was not blocked: {st_inst_xo}"
+
+        spawned_cmds: list[list[str]] = []
+        orig_disc_fn = companion.discover_userscript_browsers
+        orig_popen_fn = companion.subprocess.Popen
+        try:
+            companion.discover_userscript_browsers = lambda: {
+                "installed": [
+                    {"id": "edge", "name": "Microsoft Edge", "exe": r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", "scripts": list(companion.SERVABLE_USERSCRIPTS), "has_userscript_ext": True},
+                    {"id": "chrome", "name": "Google Chrome", "exe": r"C:\Program Files\Google\Chrome\Application\chrome.exe", "scripts": ["Streaming_HDR_Assistant.user.js"], "has_userscript_ext": False},
+                    {"id": "firefox", "name": "Mozilla Firefox", "exe": r"C:\Program Files\Mozilla Firefox\firefox.exe", "scripts": ["Streaming_HDR_Assistant.user.js"], "has_userscript_ext": True},
+                ],
+                "targets": [],
+                "skipped_no_tampermonkey": [],
+            }
+            companion.subprocess.Popen = lambda argv, **kw: (spawned_cmds.append(list(argv)), None)[1]
+            res_single_chrome = companion.open_userscript_installer_for_browser("chrome", port=port)
+            assert (
+                res_single_chrome.get("ok") is True
+                and len(res_single_chrome["launched"]) == 1
+                and len(spawned_cmds) == 1
+                and spawned_cmds[0][1] == f"http://127.0.0.1:{port}/install?browser=chrome"
+            ), f"Single-browser launcher must open ONLY Chrome onto /install: {res_single_chrome} {spawned_cmds}"
+            spawned_cmds.clear()
+            res_default_edge = companion.open_userscript_install_tabs_detailed(port=port)
+            assert (
+                res_default_edge.get("ok") is True
+                and len(res_default_edge["launched"]) == 1
+                and len(spawned_cmds) == 1
+                and spawned_cmds[0][1] == f"http://127.0.0.1:{port}/install?browser=edge"
+            ), f"Default launcher must open ONLY Edge (never all 3 browsers at once!): {res_default_edge} {spawned_cmds}"
+        finally:
+            companion.discover_userscript_browsers = orig_disc_fn
+            companion.subprocess.Popen = orig_popen_fn
+
         # Path traversal & cross-origin `/userscripts/` protection
         for trav_path in (
             "/userscripts/..",
@@ -739,6 +797,14 @@ def gate_04_multithreaded_http_security_and_fuzz_stress() -> dict:
         for us_name in companion.SERVABLE_USERSCRIPTS:
             st_ok_us, _, raw_us = _raw_http("GET", f"/userscripts/{us_name}", {})
             assert st_ok_us == 200 and b"==UserScript==" in raw_us
+            st_dl_us, hdr_dl_us, raw_dl_us = _raw_http("GET", f"/userscripts/{us_name}?download=1", {})
+            assert (
+                st_dl_us == 200
+                and raw_dl_us == raw_us
+                and f'attachment; filename="{us_name}"' in (hdr_dl_us.get("content-disposition") or "")
+            ), f"Attachment download failed for {us_name}: {st_dl_us} {hdr_dl_us}"
+            st_self_us, _, _ = _raw_http("GET", f"/userscripts/{us_name}", {"Origin": f"http://127.0.0.1:{port}"})
+            assert st_self_us == 200, f"Same-origin /install fetch for {us_name} failed: {st_self_us}"
             st_head_us, hdr_head_us, raw_head_us = _raw_http("HEAD", f"/userscripts/{us_name}", {})
             assert st_head_us == 200 and raw_head_us == b"" and int(hdr_head_us.get("content-length") or "0") == len(raw_us)
             for ext_orig in (
@@ -1061,6 +1127,73 @@ def gate_05_exhaustive_hdr_lease_state_machine() -> dict:
         assert lm.tick(current_hdr_enabled=True, live_pids={4}, now_mono=t_close + 0.5) is None
         assert lm.tick(current_hdr_enabled=True, live_pids={4}, now_mono=t_close + 3.5) is not None
         assert mock_hdr[0] is False and lm.snapshot()["active"] is False
+
+        # 10) Desktop streaming clients (Bilibili / Quark / Tencent Video): Chinese HDR badge recognition vs `臻彩MAX` 10-bit SDR
+        lm_dc = companion.HdrLeaseManager(hdr_setter=_setter)
+        watcher_dc = companion.DesktopMediaWatcher(lm_dc, hdr_setter=_setter)
+        dc_balloons: list[tuple[str, str]] = []
+        watcher_dc._collect_visible_titles_for_pids = lambda pids: {
+            p: t
+            for p, t in (
+                (88001, "流浪地球2 4K 杜比视界 - 夸克网盘"),
+                (88002, "影视飓风 真彩HDR 样片 - 哔哩哔哩"),
+                (88003, "繁花 臻彩MAX 4K - 腾讯视频"),
+            )
+            if p in pids
+        }
+        st_q = watcher_dc.poll(
+            [(88001, "quark.exe")],
+            current_hdr_enabled=False,
+            notify_cb=lambda t, b: dc_balloons.append((t, b)),
+        )
+        assert st_q["is_hdr_media"] is True and st_q["hdr_format"] == "Dolby Vision" and len(dc_balloons) == 1
+        st_b = watcher_dc.poll(
+            [(88002, "哔哩哔哩.exe")],
+            current_hdr_enabled=False,
+            notify_cb=lambda t, b: dc_balloons.append((t, b)),
+        )
+        assert st_b["is_hdr_media"] is True and st_b["hdr_format"] == "HDR10" and len(dc_balloons) == 2
+        st_qq_sdr = watcher_dc.poll(
+            [(88003, "qqlive.exe")],
+            current_hdr_enabled=False,
+            notify_cb=lambda t, b: dc_balloons.append((t, b)),
+        )
+        assert (
+            st_qq_sdr["is_hdr_media"] is False
+            and st_qq_sdr["hdr_format"] == "SDR"
+            and st_qq_sdr["active_client_pid"] == 88003
+            and len(dc_balloons) == 2
+        ), f"Tencent 臻彩MAX (10-bit SDR) must never be misclassified as HDR: {st_qq_sdr}"
+
+        # 11) Desktop client Close-to-System-Tray (`×` -> SW_HIDE, 0 visible windows while tray PID stays alive!)
+        #     vs Taskbar-Minimize (`SW_MINIMIZE`, IsWindowVisible == True)
+        mock_hdr[0] = True
+        t_tray_base = time.monotonic()
+        lm_dc.acquire("app:pid:88100", platform="quark.exe", pid=88100, now_mono=t_tray_base)
+        # Taskbar-minimized or normal visible window -> IsWindowVisible remains True -> HDR stays ON
+        watcher_dc._collect_visible_titles_for_pids = lambda pids: {88100: "夸克网盘"} if 88100 in pids else {}
+        watcher_dc.poll([(88100, "quark.exe")], current_hdr_enabled=True)
+        assert lm_dc.tick(current_hdr_enabled=True, live_pids={88100, 4}, now_mono=t_tray_base + 120.0) is None
+        assert mock_hdr[0] is True and lm_dc.snapshot()["session_count"] == 1
+        # User clicks `×` -> Quark hides window to System Tray (`titles == {}` while PID 88100 stays alive!)
+        watcher_dc._collect_visible_titles_for_pids = lambda pids: {}
+        watcher_dc.poll([(88100, "quark.exe")], current_hdr_enabled=True)
+        snap_closed = lm_dc.snapshot()
+        assert (
+            snap_closed["session_count"] == 0
+            and snap_closed["grace_reason"] == "desktop_client_window_closed"
+            and snap_closed["grace_remaining_sec"] is not None
+            and snap_closed["grace_remaining_sec"] <= 2.5
+        ), f"Close-to-tray must immediately release desktop client lease with 2.5s grace: {snap_closed}"
+        assert lm_dc.tick(current_hdr_enabled=True, live_pids={88100, 4}, now_mono=time.monotonic() + 3.0) is not None
+        assert mock_hdr[0] is False and lm_dc.snapshot()["active"] is False
+
+        # 12) Active bound `qqlive.exe` HDR lease is never cancelled by `sdr_override`, whereas orphaned lease (`session_count == 0`) is cleaned up
+        mock_hdr[0] = True
+        lm_dc.acquire("app:pid:88200", platform="qqlive.exe", pid=88200)
+        watcher_dc._collect_visible_titles_for_pids = lambda pids: {88200: "腾讯视频"} if 88200 in pids else {}
+        watcher_dc.poll([(88200, "qqlive.exe")], current_hdr_enabled=True)
+        assert lm_dc.snapshot()["session_count"] == 1 and lm_dc.snapshot()["grace_remaining_sec"] is None
     finally:
         sys.stdout = orig_stdout
         companion.set_windows_hdr_state = orig_companion_hdr_setter
@@ -1068,8 +1201,8 @@ def gate_05_exhaustive_hdr_lease_state_machine() -> dict:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
     dt_ms = (time.perf_counter() - t0) * 1000.0
-    print(f"  [PASS] All 9 HdrLeaseManager & Desktop Autopilot scenarios verified deterministically ({dt_ms:.1f} ms).")
-    return {"scenarios_verified": 9, "elapsed_ms": round(dt_ms, 2)}
+    print(f"  [PASS] All 12 HdrLeaseManager, Desktop Client & Autopilot scenarios verified deterministically ({dt_ms:.1f} ms).")
+    return {"scenarios_verified": 12, "elapsed_ms": round(dt_ms, 2)}
 
 
 # ---------------------------------------------------------------------------

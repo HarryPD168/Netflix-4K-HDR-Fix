@@ -2787,18 +2787,33 @@ class HdrLeaseManager:
                 self._grace_reason = ""
             return self.snapshot(now_mono=now)
 
-    def release(self, session_id: str, reason: str = "exit", now_mono: float | None = None) -> dict:
+    def release(
+        self,
+        session_id: str,
+        reason: str = "exit",
+        now_mono: float | None = None,
+        grace_override_sec: float | None = None,
+    ) -> dict:
         now = time.monotonic() if now_mono is None else float(now_mono)
         sid = (session_id or "").strip()[:128]
+        wait_sec = self.grace_sec if grace_override_sec is None else max(0.0, float(grace_override_sec))
         with self._lock:
             if sid:
                 self._sessions.pop(sid, None)
             if self._active and not self._sessions:
-                dl = now + self.grace_sec
+                dl = now + wait_sec
                 if self._grace_deadline is None or dl < self._grace_deadline:
                     self._grace_deadline = dl
                     self._grace_reason = (reason or "exit")[:48]
             return self.snapshot(now_mono=now)
+
+    def get_bound_app_sessions(self) -> list[dict]:
+        with self._lock:
+            return [
+                dict(s)
+                for s in self._sessions.values()
+                if s.get("pid") is not None or str(s.get("session_id", "")).startswith("app:pid:")
+            ]
 
     def sdr_override(self, session_id: str = "", platform: str = "sdr_app", now_mono: float | None = None) -> dict:
         now = time.monotonic() if now_mono is None else float(now_mono)
@@ -2927,7 +2942,8 @@ _EBML_MASTER_IDS = frozenset(
 )
 
 _HDR_FILENAME_TOKEN_RE = re.compile(
-    r"(?:^|[\s._\-\[\]()])(HDR10\+|HDR10|HDR|DoVi|DV|Dolby[\s._\-]?Vision|HLG|SMPTE2084|BT\.?2020)(?:$|[\s._\-\[\]()])",
+    r"(?:(?:^|[\s._\-\[\]()])(HDR10\+|HDR10|HDR|DoVi|DV|Dolby[\s._\-]?Vision|HLG|SMPTE2084|BT\.?2020)(?:$|[\s._\-\[\]()]))"
+    r"|(杜比视界|杜比視界|真彩\s*HDR|臻彩\s*HDR)",
     re.IGNORECASE,
 )
 
@@ -3089,8 +3105,8 @@ def sniff_media_hdr_bytes(head: bytes, filename_hint: str = "") -> dict:
     if filename_hint:
         m = _HDR_FILENAME_TOKEN_RE.search(filename_hint)
         if m:
-            tok = m.group(1).upper()
-            if "DOVI" in tok or "VISION" in tok or tok == "DV":
+            tok = (m.group(1) or m.group(2) or "").upper()
+            if "DOVI" in tok or "VISION" in tok or tok == "DV" or "杜比" in tok:
                 fmt = "Dolby Vision"
             elif "HLG" in tok:
                 fmt = "HLG"
@@ -3159,13 +3175,25 @@ _LOCAL_PLAYER_EXES = frozenset(
         "mpc-be.exe",
     }
 )
-_SDR_CLIENT_EXES = frozenset(
+_DESKTOP_STREAMING_CLIENT_EXES = frozenset(
     {
+        "bilibili.exe",
+        "哔哩哔哩.exe",
         "qqlive.exe",
+        "qqlivex.exe",
         "quark.exe",
         "quarkclouddrive.exe",
     }
 )
+_SDR_CLIENT_EXES = _DESKTOP_STREAMING_CLIENT_EXES
+_DESKTOP_CLIENT_LABELS = {
+    "bilibili.exe": "B站桌面端",
+    "哔哩哔哩.exe": "B站桌面端",
+    "qqlive.exe": "腾讯视频桌面端",
+    "qqlivex.exe": "腾讯视频桌面端",
+    "quark.exe": "夸克网盘桌面端",
+    "quarkclouddrive.exe": "夸克网盘桌面端",
+}
 _MEDIA_PATH_ARG_RE = re.compile(
     r'(?:"([A-Za-z]:\\[^"]+\.(?:mkv|mp4|m2ts|ts|mov|webm|avi))"|([A-Za-z]:\\[^\s"]+\.(?:mkv|mp4|m2ts|ts|mov|webm|avi)))',
     re.IGNORECASE,
@@ -3177,7 +3205,13 @@ user32.GetForegroundWindow.restype = wintypes.HWND
 
 class DesktopMediaWatcher:
     """
-    Non-intrusive desktop media player & Tencent/Quark SDR client observer (`0` VM handles, `< 1 ms` per 2.5s tick).
+    Non-intrusive desktop media player & Bilibili/Tencent/Quark PC client observer (`0` VM handles, `< 1 ms` per tick).
+      - Detects HDR10 / Dolby Vision MKV & MP4 containers in local media players and HDR title badges in desktop clients.
+      - Supports PID + visible-window-bound Viewing HDR leases for Bilibili (`bilibili.exe`/`哔哩哔哩.exe`),
+        Tencent Video (`QQLive.exe`), and Quark Cloud Drive (`quark.exe`) desktop clients — automatically restoring
+        native SDR desktop in `2.5s` even when the client minimizes/hides to System Tray (`SW_HIDE`) on `×` close,
+        while preserving HDR across normal Taskbar minimize (`SW_MINIMIZE`, `WS_VISIBLE` retained).
+      - Protects `10-bit SDR` (`臻彩MAX` etc.) desktop playback from orphaned web HDR lease washout (`sdr_override`).
     """
 
     def __init__(self, lease_mgr: HdrLeaseManager, hdr_setter=None):
@@ -3195,6 +3229,9 @@ class DesktopMediaWatcher:
             "is_hdr_media": False,
             "hdr_format": "SDR",
             "sdr_client_foreground": "",
+            "active_client_pid": None,
+            "active_client_exe": "",
+            "active_client_label": "",
         }
 
     def snapshot(self) -> dict:
@@ -3226,6 +3263,35 @@ class DesktopMediaWatcher:
         user32.EnumWindows(cb_ref, 0)
         return titles
 
+    def _release_closed_desktop_client_windows(
+        self,
+        client_procs: list[tuple[int, str]],
+        titles: dict[int, str],
+    ) -> None:
+        bound_sessions = self._lease_mgr.get_bound_app_sessions()
+        if not bound_sessions:
+            return
+        visible_client_exes = {
+            cexe for cpid, cexe in client_procs if titles.get(cpid)
+        }
+        visible_client_pids = {
+            cpid for cpid, _ in client_procs if titles.get(cpid)
+        }
+        for sess in bound_sessions:
+            plat_low = str(sess.get("platform") or "").strip().lower()
+            if plat_low not in _DESKTOP_STREAMING_CLIENT_EXES:
+                continue
+            spid = sess.get("pid")
+            # Keep lease alive while either the bound PID or another window-owning process of the same
+            # multi-process Electron/CEF desktop client still has a visible window (including Taskbar-minimized).
+            if (spid is not None and spid in visible_client_pids) or (plat_low in visible_client_exes):
+                continue
+            self._lease_mgr.release(
+                str(sess.get("session_id") or ""),
+                reason="desktop_client_window_closed",
+                grace_override_sec=2.5,
+            )
+
     def poll(
         self,
         proc_entries: list[tuple[int, str]],
@@ -3233,14 +3299,15 @@ class DesktopMediaWatcher:
         notify_cb=None,
     ) -> dict:
         player_procs: list[tuple[int, str]] = []
-        sdr_procs: list[tuple[int, str]] = []
+        client_procs: list[tuple[int, str]] = []
         for pid, exe_low in proc_entries:
             if exe_low in _LOCAL_PLAYER_EXES:
                 player_procs.append((pid, exe_low))
-            elif exe_low in _SDR_CLIENT_EXES:
-                sdr_procs.append((pid, exe_low))
+            elif exe_low in _DESKTOP_STREAMING_CLIENT_EXES:
+                client_procs.append((pid, exe_low))
 
-        if not player_procs and not sdr_procs:
+        if not player_procs and not client_procs:
+            self._release_closed_desktop_client_windows([], {})
             if self._notified_keys:
                 self._notified_keys.clear()
             if self._auto_switched_keys:
@@ -3254,17 +3321,21 @@ class DesktopMediaWatcher:
                 "is_hdr_media": False,
                 "hdr_format": "SDR",
                 "sdr_client_foreground": "",
+                "active_client_pid": None,
+                "active_client_exe": "",
+                "active_client_label": "",
             }
             with self._lock:
                 self._last_state = idle_state
             return idle_state
 
         live_player_pids = {p[0] for p in player_procs}
-        live_watch_pids = live_player_pids | {p[0] for p in sdr_procs}
+        live_client_pids = {p[0] for p in client_procs}
+        live_watch_pids = live_player_pids | live_client_pids
         if self._notified_keys:
             self._notified_keys = {k for k in self._notified_keys if k[0] in live_watch_pids}
         if self._auto_switched_keys:
-            self._auto_switched_keys = {k for k in self._auto_switched_keys if k[0] in live_player_pids}
+            self._auto_switched_keys = {k for k in self._auto_switched_keys if k[0] in live_watch_pids}
         for cached_pid in [k for k in self._player_cache if k not in live_player_pids]:
             self._player_cache.pop(cached_pid, None)
 
@@ -3277,13 +3348,39 @@ class DesktopMediaWatcher:
 
         titles = self._collect_visible_titles_for_pids(live_watch_pids)
 
-        sdr_fg_name = ""
-        for spid, sexe in sdr_procs:
-            if spid == fg_pid and titles.get(spid):
-                sdr_fg_name = sexe
-                break
+        # If a Bilibili / Tencent / Quark desktop client had an HDR lease bound and its visible window was
+        # closed to the System Tray (`×` -> SW_HIDE, 0 visible windows while background tray PID remains),
+        # automatically release the lease with a 2.5s SDR restore grace!
+        self._release_closed_desktop_client_windows(client_procs, titles)
 
+        sdr_fg_name = ""
+        best_client: dict | None = None
         best_player = None
+
+        for cpid, cexe in client_procs:
+            ctitle = titles.get(cpid, "")
+            if not ctitle:
+                continue
+            c_hdr = sniff_media_hdr_bytes(b"", filename_hint=ctitle)
+            c_cand = {
+                "pid": cpid,
+                "exe": cexe,
+                "filepath": "",
+                "label": ctitle[:80],
+                "is_hdr": bool(c_hdr["is_hdr"]),
+                "hdr_format": c_hdr["format"],
+                "is_fg": cpid == fg_pid,
+            }
+            if best_client is None or c_cand["is_fg"] or (
+                not best_client["is_fg"] and len(c_cand["label"]) > len(best_client["label"])
+            ):
+                best_client = c_cand
+            if c_cand["is_fg"] and not c_cand["is_hdr"]:
+                sdr_fg_name = cexe
+            if c_cand["is_hdr"]:
+                if best_player is None or (not best_player["is_hdr"]) or c_cand["is_fg"]:
+                    best_player = c_cand
+
         for ppid, pexe in player_procs:
             wtitle = titles.get(ppid, "")
             cached = self._player_cache.get(ppid)
@@ -3346,7 +3443,8 @@ class DesktopMediaWatcher:
             if best_player is None or (cand["is_hdr"] and not best_player["is_hdr"]) or cand["is_fg"]:
                 best_player = cand
 
-        # SDR washout protection when switching foreground to QQLive / Quark client while only an idle HDR lease remains
+        # SDR washout protection when switching foreground to Bilibili / QQLive / Quark playing non-HDR content
+        # while ONLY an orphaned (`session_count == 0`) HDR lease remains active
         if sdr_fg_name and (best_player is None or not best_player["is_hdr"]):
             snap_lease = self._lease_mgr.snapshot()
             if snap_lease["active"] and current_hdr_enabled and snap_lease["session_count"] == 0:
@@ -3356,6 +3454,7 @@ class DesktopMediaWatcher:
         if best_player and best_player["is_hdr"]:
             nkey = (best_player["pid"], best_player["label"])
             prefs = self._lease_mgr.get_prefs()
+            src_name = _DESKTOP_CLIENT_LABELS.get(best_player["exe"], "本地")
             if not current_hdr_enabled:
                 if prefs.get("auto_enable_hdr", False) and nkey not in self._auto_switched_keys:
                     self._auto_switched_keys.add(nkey)
@@ -3378,7 +3477,7 @@ class DesktopMediaWatcher:
                         auto_hdr_triggered = True
                         if notify_cb is not None and prefs.get("desktop_notify_hdr", True):
                             notify_cb(
-                                "🤖 已為本地 HDR 原盤自動開啟 HDR10（關閉播放器自動還原 SDR）",
+                                f"🤖 已為{src_name} HDR 片源自動開啟 HDR10（關閉視窗自動還原 SDR）",
                                 f"{best_player['label'][:48]}",
                             )
                     else:
@@ -3390,8 +3489,8 @@ class DesktopMediaWatcher:
                     self._notified_keys.add(nkey)
                     if notify_cb is not None and prefs.get("desktop_notify_hdr", True):
                         notify_cb(
-                            f"檢測到本地 {best_player['hdr_format']} 片源播放",
-                            f"{best_player['label'][:48]}\n點擊此通知、雙擊托盤或按 Ctrl+Alt+H 開啟 HDR10（關閉播放器自動回 SDR）",
+                            f"檢測到{src_name} {best_player['hdr_format']} 片源播放",
+                            f"{best_player['label'][:48]}\n點擊此通知、雙擊托盤或按 Ctrl+Alt+H 開啟 HDR10（關閉視窗自動回 SDR）",
                         )
             elif current_hdr_enabled and self._lease_mgr.snapshot()["active"]:
                 self._lease_mgr.heartbeat(
@@ -3409,6 +3508,9 @@ class DesktopMediaWatcher:
             "is_hdr_media": bool(best_player["is_hdr"]) if best_player else False,
             "hdr_format": best_player["hdr_format"] if best_player else "SDR",
             "sdr_client_foreground": sdr_fg_name,
+            "active_client_pid": best_client["pid"] if best_client else None,
+            "active_client_exe": best_client["exe"] if best_client else "",
+            "active_client_label": best_client["label"] if best_client else "",
             "auto_hdr_triggered": auto_hdr_triggered,
         }
         with self._lock:
@@ -3452,6 +3554,7 @@ MF_STRING = 0x0000
 MF_GRAYED = 0x0001
 MF_DISABLED = 0x0002
 MF_CHECKED = 0x0008
+MF_POPUP = 0x0010
 MF_SEPARATOR = 0x0800
 TPM_RIGHTBUTTON = 0x0002
 TPM_BOTTOMALIGN = 0x0020
@@ -3476,6 +3579,8 @@ IDM_OPEN_CONTROL_CENTER = 1010
 IDM_OPEN_PROJECT_DIR = 1011
 IDM_QUIT_DAEMON = 1012
 IDM_PREF_AUTO_ENABLE = 1013
+IDM_INSTALL_BROWSER_BASE = 1020
+_TRAY_BROWSER_ID_ORDER = ("edge", "chrome", "firefox", "brave", "vivaldi")
 
 WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
 
@@ -3787,27 +3892,29 @@ def _firefox_profiles_have_userscript_ext() -> bool:
 
 def discover_userscript_browsers() -> dict:
     """
-    Discovers installed browsers and routes the appropriate userscripts to each:
-      - Microsoft Edge: receives BOTH `Netflix_Win10_4K_HDR_Fix.user.js` + `Streaming_HDR_Assistant.user.js`
-      - Chrome / Firefox / Brave / Vivaldi: when Tampermonkey/Violentmonkey is installed in their profile,
-        automatically receives `Streaming_HDR_Assistant.user.js` (cross-platform HDR10 / SDR-protect assistant).
+    Discovers installed browsers for user-selectable single-browser script installation:
+      - Microsoft Edge: supports BOTH `Netflix_Win10_4K_HDR_Fix.user.js` + `Streaming_HDR_Assistant.user.js`
+      - Chrome / Firefox / Brave / Vivaldi: supports `Streaming_HDR_Assistant.user.js` (cross-platform HDR10 / SDR-protect).
     """
+    installed: list[dict] = []
     targets: list[dict] = []
     skipped_no_ext: list[dict] = []
 
     msedge = discover_msedge_exe_path()
     if msedge:
-        targets.append(
-            {
-                "id": "edge",
-                "name": "Microsoft Edge",
-                "exe": msedge,
-                "scripts": list(SERVABLE_USERSCRIPTS),
-                "has_userscript_ext": _chromium_user_data_has_userscript_ext(
-                    r"%LOCALAPPDATA%\Microsoft\Edge\User Data"
-                ),
-            }
+        edge_has_ext = _chromium_user_data_has_userscript_ext(
+            r"%LOCALAPPDATA%\Microsoft\Edge\User Data"
         )
+        edge_entry = {
+            "id": "edge",
+            "name": "Microsoft Edge",
+            "exe": msedge,
+            "scripts": list(SERVABLE_USERSCRIPTS),
+            "has_userscript_ext": edge_has_ext,
+            "role_desc": "Netflix 4K HDR10 + 跨平台 HDR 双脚本 [推荐]",
+        }
+        installed.append(edge_entry)
+        targets.append(edge_entry)
 
     secondary_specs = (
         (
@@ -3873,53 +3980,386 @@ def discover_userscript_browsers() -> dict:
             "exe": exe_p,
             "scripts": list(cross_platform_only),
             "has_userscript_ext": has_ext,
+            "role_desc": "YouTube / B站 / 腾讯视频 / 夸克网盘 跨平台 HDR 助手",
         }
+        installed.append(entry)
         if has_ext:
             targets.append(entry)
         else:
             skipped_no_ext.append(entry)
 
-    return {"targets": targets, "skipped_no_tampermonkey": skipped_no_ext}
+    return {
+        "installed": installed,
+        "targets": targets,
+        "skipped_no_tampermonkey": skipped_no_ext,
+    }
 
 
-def open_userscript_install_tabs_detailed(port: int = DEFAULT_HTTP_PORT) -> dict:
+def _read_userscript_version_badge(fname: str) -> str:
+    fpath = os.path.join(os.path.dirname(os.path.abspath(__file__)), fname)
+    try:
+        with open(fpath, "r", encoding="utf-8", errors="ignore") as fh:
+            head = fh.read(2048)
+        m = re.search(r"(?m)^\s*//\s*@version\s+([^\s]+)", head)
+        if m:
+            return "v" + m.group(1).lstrip("vV")
+    except OSError:
+        pass
+    return "latest"
+
+
+def build_userscript_installer_html(port: int = DEFAULT_HTTP_PORT, target_browser: str = "") -> bytes:
+    """
+    Renders the local Loopback Visual Userscript Installer Hub (`http://127.0.0.1:<port>/install`).
+    Eliminates cold-start raw JavaScript source walls in Chrome MV3 (sleeping DNR service worker or
+    non-Tampermonkey browser profile) and Firefox MV2 (pre-`_.late` startup tab race).
+    """
+    nf_ver = _read_userscript_version_badge("Netflix_Win10_4K_HDR_Fix.user.js")
+    sh_ver = _read_userscript_version_badge("Streaming_HDR_Assistant.user.js")
+    hint_b = re.sub(r"[^a-z]", "", (target_browser or "").lower())[:16]
+
+    html_doc = f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>油猴脚本本地安装与更新中心 ({COMPANION_VERSION})</title>
+<style>
+  :root {{
+    color-scheme: dark;
+    --bg: #0d1117;
+    --card: #161b22;
+    --border: #30363d;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --accent: #2f81f7;
+    --accent-hover: #388bfd;
+    --green: #238636;
+    --green-hover: #2ea043;
+    --amber: #d29922;
+    --warn-bg: rgba(210, 153, 34, 0.14);
+    --ok-bg: rgba(46, 160, 67, 0.15);
+  }}
+  * {{ box-sizing: border-box; }}
+  body {{
+    margin: 0;
+    padding: 32px 18px 48px;
+    font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.55;
+  }}
+  .wrap {{ max-width: 760px; margin: 0 auto; }}
+  .hdr {{
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+    gap: 12px; margin-bottom: 18px; padding-bottom: 14px; border-bottom: 1px solid var(--border);
+  }}
+  .hdr h1 {{ margin: 0; font-size: 21px; font-weight: 650; }}
+  .badge {{
+    display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px;
+    background: rgba(47, 129, 247, 0.18); color: #79c0ff; border: 1px solid rgba(56, 139, 253, 0.4);
+  }}
+  .sub {{ margin: 0 0 18px; color: var(--muted); font-size: 14px; }}
+  #statusBox {{
+    display: none; margin-bottom: 18px; padding: 13px 16px; border-radius: 10px;
+    border: 1px solid var(--border); font-size: 14px;
+  }}
+  #statusBox.info {{ display: block; background: rgba(47,129,247,0.12); border-color: rgba(56,139,253,0.45); }}
+  #statusBox.ok {{ display: block; background: var(--ok-bg); border-color: rgba(46,160,67,0.5); color: #7ee787; }}
+  #statusBox.warn {{ display: block; background: var(--warn-bg); border-color: rgba(210,153,34,0.55); color: #f2cc60; }}
+  #helpBox {{
+    display: none; margin-bottom: 20px; padding: 16px 18px; border-radius: 10px;
+    background: rgba(210, 153, 34, 0.11); border: 1px solid rgba(210, 153, 34, 0.55); font-size: 13.5px;
+  }}
+  #helpBox h3 {{ margin: 0 0 8px; font-size: 15px; color: #f2cc60; }}
+  #helpBox ol {{ margin: 6px 0 12px; padding-left: 20px; color: var(--text); }}
+  #helpBox li {{ margin-bottom: 5px; }}
+  .card {{
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+    padding: 18px 20px; margin-bottom: 16px;
+  }}
+  .card.recommended {{ border-color: rgba(56, 139, 253, 0.65); }}
+  .card-top {{ display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }}
+  .card h2 {{ margin: 0; font-size: 16.5px; font-weight: 650; }}
+  .ver {{ font-size: 12px; color: #7ee787; background: rgba(46,160,67,0.16); padding: 2px 9px; border-radius: 999px; }}
+  .desc {{ margin: 9px 0 14px; font-size: 13.5px; color: var(--muted); }}
+  .btns {{ display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }}
+  .btn {{
+    display: inline-flex; align-items: center; gap: 6px; padding: 8px 16px; border-radius: 8px;
+    font-size: 13.5px; font-weight: 600; text-decoration: none; cursor: pointer;
+    border: 1px solid var(--border); background: #21262d; color: var(--text);
+    transition: background 0.12s ease, border-color 0.12s ease;
+  }}
+  .btn:hover {{ background: #30363d; }}
+  .btn-primary {{ background: var(--green); border-color: rgba(240,246,252,0.15); color: #fff; }}
+  .btn-primary:hover {{ background: var(--green-hover); }}
+  .btn-accent {{ background: var(--accent); border-color: rgba(240,246,252,0.15); color: #fff; }}
+  .btn-accent:hover {{ background: var(--accent-hover); }}
+  .note-muted {{ font-size: 12.5px; color: var(--muted); margin-top: 10px; }}
+  .footer {{ margin-top: 22px; font-size: 12.5px; color: var(--muted); text-align: center; }}
+</style>
+</head>
+<body data-browser-hint="{hint_b}" data-port="{int(port)}">
+<div class="wrap">
+  <div class="hdr">
+    <h1>⚡ 油猴脚本本地安装 / 更新中心</h1>
+    <span class="badge" id="browserBadge">正在检测当前浏览器…</span>
+  </div>
+  <p class="sub" id="leadText">点击下方「安装 / 更新此脚本」即可唤起当前浏览器的 Tampermonkey（篡改猴）确认页，不会直接打开乱码或源码页。</p>
+
+  <div id="statusBox"></div>
+
+  <div id="helpBox">
+    <h3>⚠️ 当前打开的浏览器账号分身未自动拦截油猴脚本</h3>
+    <ol>
+      <li><strong>请确认当前窗口已安装并启用 Tampermonkey（篡改猴）</strong>：如果您在 Chrome 使用了多个账号分身（Profile），请先在当前分身安装 Tampermonkey。</li>
+      <li><strong>Chrome / Edge 新版扩展权限提示</strong>：若已安装 Tampermonkey 仍未弹出，请打开扩展管理页（地址栏输入 <code>chrome://extensions</code>），点进 Tampermonkey「详情」，开启 <strong>「允许用户脚本（Allow User Scripts）」</strong>（或右上角开启「开发者模式」）。</li>
+    </ol>
+    <div class="btns">
+      <a class="btn btn-accent" id="storeLink" href="https://www.tampermonkey.net/" target="_blank" rel="noopener noreferrer">🧩 前往安装 Tampermonkey 扩展</a>
+      <button class="btn" type="button" id="helpCopyBtn">📋 一键复制刚才所选脚本代码（可手动新建粘贴）</button>
+      <a class="btn" id="helpDlLink" href="#">💾 下载 .user.js 文件（直接拖入篡改猴面板）</a>
+    </div>
+  </div>
+
+  <div id="cardsContainer">
+    <div class="card recommended" id="cardNetflix">
+      <div class="card-top">
+        <h2>🎬 Netflix Windows 10/11 PlayReady 4K HDR Fix</h2>
+        <span class="ver">{nf_ver} · Microsoft Edge 必装</span>
+      </div>
+      <p class="desc">解锁 Edge / Netflix 应用 4K HDR10 与杜比全景声硬件直通，内置切屏 HDCP 2.2 防 E100 等待屏障、画面右上角一键开 HDR 及看完自动切回 SDR。</p>
+      <div class="btns">
+        <button class="btn btn-primary" type="button" data-install="Netflix_Win10_4K_HDR_Fix.user.js">⚡ 安装 / 更新此脚本</button>
+        <button class="btn" type="button" data-copy="Netflix_Win10_4K_HDR_Fix.user.js">📋 复制代码</button>
+        <a class="btn" href="/userscripts/Netflix_Win10_4K_HDR_Fix.user.js?download=1">💾 下载 .user.js</a>
+      </div>
+      <div class="note-muted" id="nfEdgeOnlyNote" style="display:none;">提示：Netflix 4K 硬件级 PlayReady SL3000 仅 Microsoft Edge 内置支持，Chrome / Firefox 无需安装此项，仅装下方跨平台助手即可。</div>
+    </div>
+
+    <div class="card recommended" id="cardStreaming">
+      <div class="card-top">
+        <h2>🌈 Streaming 4K HDR &amp; SDR-Protect Assistant（跨平台流媒体 HDR 助手）</h2>
+        <span class="ver">{sh_ver} · Edge / Chrome / Firefox 通用</span>
+      </div>
+      <p class="desc">支持 YouTube、B站（Bilibili）、腾讯视频网页版、夸克网盘网页版：检测 HDR10 / 杜比视界片源浮现鼠标一键开 HDR 按钮，看完退出或切回普通 SDR 视频自动还原 SDR 桌面防发灰。</p>
+      <div class="btns">
+        <button class="btn btn-primary" type="button" data-install="Streaming_HDR_Assistant.user.js">⚡ 安装 / 更新此脚本</button>
+        <button class="btn" type="button" data-copy="Streaming_HDR_Assistant.user.js">📋 复制代码</button>
+        <a class="btn" href="/userscripts/Streaming_HDR_Assistant.user.js?download=1">💾 下载 .user.js</a>
+      </div>
+    </div>
+  </div>
+
+  <div class="footer">本地安全回环服务 <code>127.0.0.1:{int(port)}</code> · 零外网依赖 · 安装完成后可直接关闭此页面</div>
+</div>
+<script>
+(function () {{
+  "use strict";
+  var ua = navigator.userAgent || "";
+  var hint = document.body.getAttribute("data-browser-hint") || "";
+  var isFirefox = /Firefox\\//i.test(ua) || hint === "firefox";
+  var isEdge = /Edg\\//i.test(ua) || (!isFirefox && hint === "edge" && !/Chrome\\//i.test(ua));
+  var bLabel = isEdge ? "当前浏览器：Microsoft Edge（推荐安装以下 2 个脚本）"
+    : (isFirefox ? "当前浏览器：Mozilla Firefox（推荐安装跨平台 HDR 助手）"
+    : "当前浏览器：Chromium / Chrome（推荐安装跨平台 HDR 助手）");
+  document.getElementById("browserBadge").textContent = bLabel;
+
+  var storeUrl = isEdge
+    ? "https://microsoftedge.microsoft.com/addons/detail/tampermonkey/iikmkjmpaadaobahmlepeloendndfphd"
+    : (isFirefox
+      ? "https://addons.mozilla.org/zh-CN/firefox/addon/tampermonkey/"
+      : "https://chromewebstore.google.com/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo");
+  document.getElementById("storeLink").href = storeUrl;
+
+  if (!isEdge) {{
+    var container = document.getElementById("cardsContainer");
+    var cStream = document.getElementById("cardStreaming");
+    var cNf = document.getElementById("cardNetflix");
+    container.insertBefore(cStream, cNf);
+    cNf.classList.remove("recommended");
+    cNf.style.opacity = "0.78";
+    document.getElementById("nfEdgeOnlyNote").style.display = "block";
+  }}
+
+  var statusBox = document.getElementById("statusBox");
+  var helpBox = document.getElementById("helpBox");
+  var lastScript = "Streaming_HDR_Assistant.user.js";
+
+  function setStatus(msg, cls) {{
+    statusBox.className = cls || "info";
+    statusBox.textContent = msg;
+  }}
+
+  function showHelpFor(fname) {{
+    lastScript = fname;
+    document.getElementById("helpDlLink").href = "/userscripts/" + encodeURIComponent(fname) + "?download=1";
+    helpBox.style.display = "block";
+    setStatus("检测到当前浏览器窗口未自动唤起 Tampermonkey，已自动为您关闭源码标签页，请按下方两步引导完成安装。", "warn");
+  }}
+
+  function copyScriptSource(fname) {{
+    setStatus("正在读取本地脚本源码…", "info");
+    fetch("/userscripts/" + encodeURIComponent(fname), {{ cache: "no-store" }})
+      .then(function (r) {{
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.text();
+      }})
+      .then(function (txt) {{
+        return navigator.clipboard.writeText(txt);
+      }})
+      .then(function () {{
+        setStatus("✅ 已复制 " + fname + " 完整代码！请打开 Tampermonkey 面板点击「+ 新建脚本」，全选粘贴并按 Ctrl+S 保存即可。", "ok");
+      }})
+      .catch(function (err) {{
+        setStatus("复制失败（" + err + "），请点击「下载 .user.js」后将文件拖入 Tampermonkey 面板。", "warn");
+      }});
+  }}
+
+  function triggerInstall(fname) {{
+    lastScript = fname;
+    helpBox.style.display = "none";
+    var targetUrl = "/userscripts/" + encodeURIComponent(fname);
+    setStatus("⏳ 正在唤起 Tampermonkey 安装 / 更新确认页…", "info");
+    var popup = window.open(targetUrl, "_blank");
+    if (!popup) {{
+      window.location.href = targetUrl;
+      return;
+    }}
+    var ticks = 0;
+    var timer = setInterval(function () {{
+      ticks++;
+      if (popup.closed) {{
+        clearInterval(timer);
+        setStatus("✅ 已唤起 Tampermonkey！请在新打开的篡改猴页面点击「安装 / 更新」。", "ok");
+        return;
+      }}
+      var href = "";
+      var ctype = "";
+      var childCount = -1;
+      try {{
+        href = String((popup.location && popup.location.href) || "");
+        ctype = String((popup.document && popup.document.contentType) || "");
+        childCount = (popup.document && popup.document.body) ? popup.document.body.children.length : -1;
+      }} catch (crossOriginRedirect) {{
+        clearInterval(timer);
+        setStatus("✅ 已成功跳转至 Tampermonkey 安装页！请在弹出的标签页点击「安装 / 更新」。", "ok");
+        return;
+      }}
+      if (ticks >= 3 && (href === "about:blank" || href === "")) {{
+        clearInterval(timer);
+        try {{ popup.close(); }} catch (_e) {{}}
+        setStatus("✅ 已唤起 Tampermonkey！请在弹出的「安装用户脚本」标签页点击「安装 / 更新」。", "ok");
+        return;
+      }}
+      if (ticks >= 4 && href.indexOf("/userscripts/") !== -1 && ctype.toLowerCase().indexOf("javascript") !== -1 && childCount >= 0 && childCount <= 2) {{
+        clearInterval(timer);
+        try {{ popup.close(); }} catch (_e2) {{}}
+        showHelpFor(fname);
+        return;
+      }}
+      if (ticks >= 14) {{
+        clearInterval(timer);
+      }}
+    }}, 260);
+  }}
+
+  document.addEventListener("click", function (ev) {{
+    var t = ev.target && ev.target.closest ? ev.target.closest("button") : null;
+    if (!t) return;
+    var inst = t.getAttribute("data-install");
+    if (inst) {{
+      triggerInstall(inst);
+      return;
+    }}
+    var cp = t.getAttribute("data-copy");
+    if (cp) {{
+      copyScriptSource(cp);
+      return;
+    }}
+    if (t.id === "helpCopyBtn") {{
+      copyScriptSource(lastScript);
+    }}
+  }});
+}})();
+</script>
+</body>
+</html>
+"""
+    return html_doc.encode("utf-8")
+
+
+def open_userscript_installer_for_browser(
+    browser_id: str = "edge",
+    port: int = DEFAULT_HTTP_PORT,
+) -> dict:
+    """
+    Opens the local Visual Userscript Installer Hub (`http://127.0.0.1:<port>/install?browser=<id>`)
+    in ONLY the single user-selected browser (never opening multiple browsers simultaneously, and
+    never cold-loading raw `.user.js` text).
+    """
     disc = discover_userscript_browsers()
-    targets = disc["targets"]
-    launched: list[dict] = []
+    installed = disc["installed"]
+    req_id = (browser_id or "edge").strip().lower()
 
-    if targets:
-        for t in targets:
-            urls = [f"http://127.0.0.1:{port}/userscripts/{fn}" for fn in t["scripts"]]
-            try:
-                subprocess.Popen(
-                    [t["exe"], *urls],
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    close_fds=True,
-                    creationflags=DETACHED_PROCESS_FLAG | CREATE_NEW_PROCESS_GROUP_FLAG,
-                )
-                launched.append({**t, "urls": urls})
-            except Exception:
-                continue
-    else:
-        urls = [f"http://127.0.0.1:{port}/userscripts/{fn}" for fn in SERVABLE_USERSCRIPTS]
+    chosen = None
+    for b in installed:
+        if b["id"] == req_id:
+            chosen = b
+            break
+    if chosen is None and req_id != "default" and installed:
+        chosen = installed[0]
+
+    launched: list[dict] = []
+    if chosen is not None and chosen.get("exe"):
+        install_url = f"http://127.0.0.1:{port}/install?browser={chosen['id']}"
         try:
-            for u in urls:
-                shell32.ShellExecuteW(None, "open", u, None, None, 1)
-            launched.append({"id": "default", "name": "系统默认浏览器", "exe": "", "scripts": list(SERVABLE_USERSCRIPTS), "urls": urls})
+            subprocess.Popen(
+                [chosen["exe"], install_url],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                creationflags=DETACHED_PROCESS_FLAG | CREATE_NEW_PROCESS_GROUP_FLAG,
+            )
+            launched.append({**chosen, "urls": [install_url]})
+        except Exception:
+            pass
+
+    if not launched:
+        install_url = f"http://127.0.0.1:{port}/install"
+        try:
+            shell32.ShellExecuteW(None, "open", install_url, None, None, 1)
+            launched.append(
+                {
+                    "id": "default",
+                    "name": "系统默认浏览器",
+                    "exe": "",
+                    "scripts": list(SERVABLE_USERSCRIPTS),
+                    "has_userscript_ext": True,
+                    "urls": [install_url],
+                }
+            )
         except Exception:
             pass
 
     return {
         "ok": len(launched) > 0,
         "launched": launched,
+        "installed": installed,
         "skipped_no_tampermonkey": disc["skipped_no_tampermonkey"],
     }
 
 
-def open_userscript_install_tabs(port: int = DEFAULT_HTTP_PORT) -> bool:
-    return bool(open_userscript_install_tabs_detailed(port=port).get("ok"))
+def open_userscript_install_tabs_detailed(
+    port: int = DEFAULT_HTTP_PORT,
+    browser_id: str = "edge",
+) -> dict:
+    return open_userscript_installer_for_browser(browser_id=browser_id, port=port)
+
+
+def open_userscript_install_tabs(port: int = DEFAULT_HTTP_PORT, browser_id: str = "edge") -> bool:
+    return bool(open_userscript_installer_for_browser(browser_id=browser_id, port=port).get("ok"))
 
 
 class CompanionSystemTray:
@@ -4038,16 +4478,36 @@ class CompanionSystemTray:
             cur_hdr = bool(prim and prim["hdr_enabled"])
             if not cur_hdr:
                 dstate = self._watcher.snapshot()
-                if dstate.get("active_player_pid") and dstate.get("is_hdr_media"):
+                bound_exe = ""
+                if dstate.get("active_player_pid"):
                     ppid = int(dstate["active_player_pid"])
+                    bound_exe = dstate.get("active_player_exe") or "desktop_player"
                     self._lease_mgr.acquire(
                         session_id=f"app:pid:{ppid}",
-                        platform=dstate.get("active_player_exe") or "desktop_player",
+                        platform=bound_exe,
                         pid=ppid,
+                    )
+                elif dstate.get("active_client_pid"):
+                    cpid = int(dstate["active_client_pid"])
+                    bound_exe = dstate.get("active_client_exe") or "desktop_client"
+                    self._lease_mgr.acquire(
+                        session_id=f"app:pid:{cpid}",
+                        platform=bound_exe,
+                        pid=cpid,
                     )
                 else:
                     self._lease_mgr.acquire(session_id="manual_tray", platform="manual_tray", pre_watch=True)
-                set_windows_hdr_state(enable=True)
+                res = set_windows_hdr_state(enable=True)
+                if (
+                    res.get("ok")
+                    and bound_exe
+                    and self._lease_mgr.get_prefs().get("desktop_notify_hdr", True)
+                ):
+                    app_lbl = _DESKTOP_CLIENT_LABELS.get(bound_exe.lower(), bound_exe)
+                    self.notify_balloon(
+                        f"⚡ 已為 {app_lbl} 開啟觀影 HDR10",
+                        "已綁定此桌面端視窗，關閉播放視窗後將自動還原原生 SDR 桌面。",
+                    )
             else:
                 self._lease_mgr.clear_all()
                 set_windows_hdr_state(enable=False)
@@ -4123,11 +4583,20 @@ class CompanionSystemTray:
                 f"🛡️ Edge 網頁渲染補丁: {_DAEMON_PATCHED_COUNT_REF[0]} 個在線 (擴充進程已靜默過濾)",
             )
             if dstate.get("active_player_exe"):
+                p_lbl = _DESKTOP_CLIENT_LABELS.get(dstate["active_player_exe"].lower(), dstate["active_player_exe"])
                 user32.AppendMenuW(
                     hmenu,
                     MF_STRING | MF_GRAYED,
                     0,
-                    f"🎞️ 本地播放: {dstate['active_player_exe']} ({dstate['hdr_format']})",
+                    f"🎞️ 桌面播放: {p_lbl} ({dstate['hdr_format']})",
+                )
+            elif dstate.get("active_client_exe"):
+                c_lbl = _DESKTOP_CLIENT_LABELS.get(dstate["active_client_exe"].lower(), dstate["active_client_exe"])
+                user32.AppendMenuW(
+                    hmenu,
+                    MF_STRING | MF_GRAYED,
+                    0,
+                    f"🎞️ 桌面客戶端在線: {c_lbl} (雙擊托盤可綁定觀影 HDR·關視窗自動回 SDR)",
                 )
             user32.AppendMenuW(hmenu, MF_SEPARATOR, 0, None)
 
@@ -4171,7 +4640,32 @@ class CompanionSystemTray:
             )
             user32.AppendMenuW(hmenu, MF_SEPARATOR, 0, None)
 
-            user32.AppendMenuW(hmenu, MF_STRING, IDM_INSTALL_USERSCRIPTS, "🌐 一鍵安裝 / 更新各瀏覽器油猴腳本 (Edge / Chrome / Firefox)")
+            hsub_us = user32.CreatePopupMenu()
+            installed_browsers = discover_userscript_browsers().get("installed", [])
+            if hsub_us and installed_browsers:
+                for b in installed_browsers:
+                    bid = b.get("id", "")
+                    if bid in _TRAY_BROWSER_ID_ORDER:
+                        b_idx = _TRAY_BROWSER_ID_ORDER.index(bid)
+                        role_short = "Netflix 4K + 跨平台 HDR 雙腳本 [推薦]" if bid == "edge" else "跨平台 HDR 助手"
+                        user32.AppendMenuW(
+                            hsub_us,
+                            MF_STRING,
+                            IDM_INSTALL_BROWSER_BASE + b_idx,
+                            f"{b.get('name', bid)}  ({role_short})",
+                        )
+                if not user32.AppendMenuW(
+                    hmenu,
+                    MF_STRING | MF_POPUP,
+                    int(hsub_us),
+                    "🌐 安裝 / 更新瀏覽器油猴腳本 (自選單個瀏覽器)",
+                ):
+                    user32.DestroyMenu(hsub_us)
+                    user32.AppendMenuW(hmenu, MF_STRING, IDM_INSTALL_USERSCRIPTS, "🌐 安裝 / 更新 Edge 油猴腳本")
+            else:
+                if hsub_us:
+                    user32.DestroyMenu(hsub_us)
+                user32.AppendMenuW(hmenu, MF_STRING, IDM_INSTALL_USERSCRIPTS, "🌐 安裝 / 更新 Edge 油猴腳本")
             user32.AppendMenuW(hmenu, MF_STRING, IDM_RESTART_EDGE, "🚀 滿血重啟 Netflix / Edge (恢復硬體加速)")
             user32.AppendMenuW(hmenu, MF_STRING, IDM_RUN_DOCTOR, "🩺 執行 8 層全棧深度體檢 (--doctor)")
             user32.AppendMenuW(hmenu, MF_STRING, IDM_OPEN_CONTROL_CENTER, "🎛️ 打開控制中心交互面板")
@@ -4225,7 +4719,10 @@ class CompanionSystemTray:
         elif cmd == IDM_REMOTE_MODE:
             self._run_ctl_subcommand_async(["--remote-mode"])
         elif cmd == IDM_INSTALL_USERSCRIPTS:
-            open_userscript_install_tabs(self._http_port)
+            open_userscript_installer_for_browser("edge", self._http_port)
+        elif IDM_INSTALL_BROWSER_BASE <= cmd < IDM_INSTALL_BROWSER_BASE + len(_TRAY_BROWSER_ID_ORDER):
+            sel_bid = _TRAY_BROWSER_ID_ORDER[cmd - IDM_INSTALL_BROWSER_BASE]
+            open_userscript_installer_for_browser(sel_bid, self._http_port)
         elif cmd == IDM_RESTART_EDGE:
             threading.Thread(target=lambda: restart_edge_with_gpu_recovery(prefer_pwa=True), daemon=True).start()
         elif cmd == IDM_RUN_DOCTOR:
@@ -4504,6 +5001,48 @@ class CompanionLoopbackHttpHandler(BaseHTTPRequestHandler):
         except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError, ConnectionError, TimeoutError, OSError):
             pass
 
+    def _try_serve_local_installer_hub(self, path_clean: str, head_only: bool = False) -> bool:
+        if path_clean != "/install":
+            return False
+        if self.client_address[0] != "127.0.0.1":
+            self._send_json(403, {"ok": False, "error": "non_loopback_client"})
+            return True
+        port = int(self.server.server_address[1])
+        expected_host = f"127.0.0.1:{port}"
+        host_hdr = (self.headers.get("Host") or "").strip().lower()
+        if host_hdr != expected_host:
+            self._send_json(403, {"ok": False, "error": "invalid_host"})
+            return True
+        origin_hdr = (self.headers.get("Origin") or "").strip()
+        if origin_hdr and origin_hdr.lower() != f"http://{expected_host}" and not is_allowed_extension_origin(origin_hdr):
+            self._send_json(403, {"ok": False, "error": "cross_origin_installer_blocked"})
+            return True
+        target_browser = ""
+        raw_q = (self.path or "").split("?", 1)
+        if len(raw_q) > 1:
+            m_b = re.search(r"(?:^|&)browser=([a-zA-Z0-9_\-]{1,16})", raw_q[1])
+            if m_b:
+                target_browser = m_b.group(1).lower()
+        html_bytes = build_userscript_installer_html(port=port, target_browser=target_browser)
+        csp = (
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+            f"connect-src 'self' http://{expected_host}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        )
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(html_bytes)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", csp)
+            self.end_headers()
+            if not head_only:
+                self.wfile.write(html_bytes)
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError, ConnectionError, TimeoutError, OSError):
+            pass
+        return True
+
     def _try_serve_top_level_userscript(self, path_clean: str, head_only: bool = False) -> bool:
         if path_clean != "/userscripts" and not path_clean.startswith("/userscripts/"):
             return False
@@ -4526,9 +5065,10 @@ class CompanionLoopbackHttpHandler(BaseHTTPRequestHandler):
         ):
             self._send_json(404, {"ok": False, "error": "unknown_userscript"})
             return True
-        # Only serve on direct browser navigation / Tampermonkey internal fetch (no untrusted cross-site Origin)
+        # Only serve on direct browser navigation / local /install fetch / Tampermonkey internal fetch (no untrusted cross-site Origin)
         origin_hdr = (self.headers.get("Origin") or "").strip()
-        if origin_hdr and not is_allowed_extension_origin(origin_hdr):
+        is_self_loopback_origin = origin_hdr.lower() == f"http://{expected_host}"
+        if origin_hdr and not is_self_loopback_origin and not is_allowed_extension_origin(origin_hdr):
             self._send_json(403, {"ok": False, "error": "cross_origin_userscript_blocked"})
             return True
         base_dir = os.path.dirname(os.path.abspath(__file__))
@@ -4536,14 +5076,20 @@ class CompanionLoopbackHttpHandler(BaseHTTPRequestHandler):
         if os.path.normcase(os.path.dirname(fpath)) != os.path.normcase(base_dir) or not os.path.isfile(fpath):
             self._send_json(404, {"ok": False, "error": "userscript_missing_on_disk"})
             return True
+        raw_query = (self.path or "").split("?", 1)[1] if "?" in (self.path or "") else ""
+        as_download = bool(re.search(r"(?:^|&)download=1(?:&|$)", raw_query))
         try:
             with open(fpath, "rb") as fh:
                 raw_js = fh.read()
             self.send_response(200)
-            self.send_header("Content-Type", "text/javascript; charset=utf-8")
+            if as_download:
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+            else:
+                self.send_header("Content-Type", "text/javascript; charset=utf-8")
             self.send_header("Content-Length", str(len(raw_js)))
             self.send_header("Cache-Control", "no-store")
-            if origin_hdr:
+            if origin_hdr and not is_self_loopback_origin:
                 self.send_header("Access-Control-Allow-Origin", origin_hdr)
                 self.send_header("Vary", "Origin")
                 self.send_header("Access-Control-Allow-Private-Network", "true")
@@ -4559,6 +5105,8 @@ class CompanionLoopbackHttpHandler(BaseHTTPRequestHandler):
         if not path_clean:
             self.close_connection = True
             self._send_json(400, {"ok": False, "error": "invalid_path"})
+            return
+        if self._try_serve_local_installer_hub(path_clean, head_only=True):
             return
         if self._try_serve_top_level_userscript(path_clean, head_only=True):
             return
@@ -4652,6 +5200,8 @@ class CompanionLoopbackHttpHandler(BaseHTTPRequestHandler):
         if not path_clean:
             self.close_connection = True
             self._send_json(400, {"ok": False, "error": "invalid_path"})
+            return
+        if self._try_serve_local_installer_hub(path_clean):
             return
         if self._try_serve_top_level_userscript(path_clean):
             return

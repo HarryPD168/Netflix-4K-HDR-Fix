@@ -31,8 +31,9 @@ Watching Netflix 4K on **Windows 10 or Windows 11** in Microsoft Edge (or the Ne
 | 浏览器 / 环境 | Netflix 4K HDR10 & 全景声 | YouTube / B站 / 腾讯 / 夸克（一键切 HDR & 看完自动回 SDR） | 说明 |
 | :--- | :--- | :--- | :--- |
 | **Microsoft Edge / Netflix 桌面应用**（Win10 & Win11） | **完整支持** | **完整支持** | 唯一内置微软官方 `PlayReady SL3000` 完整硬件 DRM 接口的 Chromium 浏览器，看 Netflix 4K 必选。 |
-| **Chrome / Brave / Vivaldi 等**（Win10 & Win11） | 不支持（最高 1080p） | **支持**（一键安装会自动识别并弹出脚本页） | Chrome 官方未内置微软闭源 PlayReady 模块（仅有软件级 Widevine L3），Netflix 服务器端硬性限制 1080p。 |
-| **Mozilla Firefox**（Win10 & Win11） | 暂未适配（建议使用 Edge） | **支持**（一键安装会自动识别并弹出脚本页） | 跨平台 HDR 切换与退出自动回 SDR 可直接在 Firefox 使用；Netflix 4K 硬件链路目前针对 Edge 深度适配。 |
+| **Chrome / Brave / Vivaldi 等**（Win10 & Win11） | 不支持（最高 1080p） | **支持**（网页一键切 HDR & 自动回 SDR） | Chrome 官方未内置微软闭源 PlayReady 模块（仅有软件级 Widevine L3），Netflix 服务器端硬性限制 1080p。 |
+| **Mozilla Firefox**（Win10 & Win11） | 暂未适配（建议使用 Edge） | **支持**（网页一键切 HDR & 自动回 SDR） | 跨平台 HDR 切换与退出自动回 SDR 可直接在 Firefox 使用；Netflix 4K 硬件链路目前针对 Edge 深度适配。 |
+| **B站 / 腾讯视频 / 夸克网盘 桌面客户端** | — | **支持**（双击托盘绑定 HDR，关窗口自动回 SDR） | 独立 `.exe` 客户端不支持装油猴插件；看 HDR 原盘时双击右下角托盘图标开启观影 HDR，关闭客户端窗口（或收进托盘）自动还原 SDR，并支持 `臻彩MAX` 等纯 SDR 防发灰。若想要画面内悬浮按钮，推荐用浏览器网页版。 |
 | **本地播放器**（PotPlayer / 媒体播放器 / MPV / VLC） | — | **支持**（识别本地 MKV/MP4 HDR 原盘，关播放器自动回 SDR） | 无需装任何播放器插件，后台自动按文件头识别 HDR10 / 杜比视界原盘。 |
 
 ---
@@ -43,7 +44,7 @@ Watching Netflix 4K on **Windows 10 or Windows 11** in Microsoft Edge (or the Ne
 
 1. 前往 [**Releases 页面**](https://github.com/HarryPD168/Netflix-4K-HDR-Fix/releases/latest) 下载 **`Netflix-4K-HDR-Fix-v4.1-Portable-Win10-x64.zip`**，解压到电脑任意固定位置。
 2. 双击运行文件夹里的 **`一键安装部署_Install.cmd`**（会自动启动后台守护与右下角托盘图标，并按提示停用冲突的虚拟显示器）。
-3. 一键安装脚本会自动识别电脑上已装好 Tampermonkey 的浏览器（**Edge** 自动弹出两个脚本，**Chrome / Firefox** 等自动弹出跨平台 HDR 助手脚本），分别点一下 **「安装 / 更新」** 就完成了。
+3. 安装向导会列出本机已安装的浏览器，**按序号选择你想安装的那个浏览器**（默认回车打开 **Edge**，也可单选 **Chrome / Firefox**，不会一次性全弹出来），在打开的本地可视化安装页点击 **「⚡ 安装 / 更新此脚本」** 确认即可。
 
 > **如果你电脑上已经装了 Python 3.10+**：也可以直接 `git clone` 本仓库，双击 `Netflix_4K_控制中心.cmd`，按菜单依次输入 `4`（启动后台与自启）、`1`（停用虚拟显示器，如无虚拟屏可跳过）、`7`（安装双脚本）即可。
 
@@ -61,7 +62,7 @@ Watching Netflix 4K on **Windows 10 or Windows 11** in Microsoft Edge (or the Ne
 - **其他流媒体与本地视频也能管**：
   - **YouTube / B站 / 夸克网盘网页版**：检测到真 HDR10 / 杜比视界视频时同样浮现一键开 HDR 按钮（YouTube 刷新会保留当前播放秒数，看完退出自动回 SDR）。
   - **普通 SDR 视频防发灰**：如果你刚看完 HDR 影片接着看纯 SDR 影片（包括腾讯视频 `臻彩MAX` 等 10-bit SDR 视频），会自动退回 SDR，避免画面发灰泛白。
-  - **本地播放器（PotPlayer / Windows 媒体播放器 / MPV / VLC）**：打开本地 4K HDR `.mkv` / `.mp4` 原盘时托盘会给出提示，开启 HDR 后只要关掉播放器，2.5 秒后自动还原 SDR。
+  - **本地播放器与桌面客户端（PotPlayer / MPV / VLC / 夸克网盘 PC 端 / B站 PC 端 / 腾讯视频 PC 端）**：打开本地 4K HDR `.mkv` / `.mp4` 原盘或带 HDR / 杜比视界标题的桌面窗口时托盘会给出提示；平时在夸克 / B站 / 腾讯桌面端看 HDR 影片只需**双击一下右下角托盘图标**即可绑定该客户端窗口，看完关掉窗口（哪怕客户端最小化隐藏到系统托盘），2.5 秒后也会自动切回干净的 SDR 桌面。
 
 ---
 

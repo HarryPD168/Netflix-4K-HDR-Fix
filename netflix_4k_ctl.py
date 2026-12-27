@@ -1638,27 +1638,64 @@ def action_netflix_mode(no_elevate: bool = False) -> int:
     return 0
 
 
-def action_install_userscripts() -> int:
-    print("=== [全浏览器油猴脚本一键安装 / 更新] ===")
+def action_install_userscripts(browser_id: str | None = None) -> int:
+    print("=== [浏览器油猴脚本本地安装 / 更新中心] ===")
     comp_info = probe_companion_and_autorun()
     if not comp_info.get("http_api_online"):
         print(f"  后台 :18924 接口未在线，正在先启动 Companion {companion.COMPANION_VERSION} 守护进程…")
         rc = action_restart_companion()
         if rc != 0:
             return rc
-    res = companion.open_userscript_install_tabs_detailed(companion.DEFAULT_HTTP_PORT)
+
+    disc = companion.discover_userscript_browsers()
+    installed = disc.get("installed") or []
+    selected_bid = (browser_id or "").strip().lower()
+
+    if not selected_bid:
+        is_tty = bool(sys.stdin is not None and hasattr(sys.stdin, "isatty") and sys.stdin.isatty())
+        if is_tty and installed:
+            print("  检测到本机已安装以下浏览器（每次仅打开您选择的单个浏览器，不会同时弹窗）：")
+            for idx, b in enumerate(installed, start=1):
+                tm_tag = "已检测到篡改猴" if b.get("has_userscript_ext") else "打开后可按页面引导安装篡改猴"
+                role_str = b.get("role_desc") or "跨平台 HDR 助手"
+                print(f"    [{idx}] {b['name']:<16} — {role_str} ({tm_tag})")
+            print("    [0] 取消 / 返回")
+            try:
+                raw_sel = input("  请选择要打开脚本安装页的浏览器序号 [默认 1]: ").strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                print("\n  已取消打开浏览器。")
+                return 0
+            if raw_sel in ("0", "q", "exit", "cancel"):
+                print("  已取消打开浏览器。")
+                return 0
+            if raw_sel == "":
+                selected_bid = installed[0]["id"]
+            elif raw_sel.isdigit() and 1 <= int(raw_sel) <= len(installed):
+                selected_bid = installed[int(raw_sel) - 1]["id"]
+            else:
+                matched = [b["id"] for b in installed if b["id"] == raw_sel]
+                if matched:
+                    selected_bid = matched[0]
+                else:
+                    print(f"  [提示] 无效序号 {raw_sel!r}，已取消打开浏览器。")
+                    return 1
+        else:
+            selected_bid = installed[0]["id"] if installed else "edge"
+
+    res = companion.open_userscript_installer_for_browser(
+        browser_id=selected_bid,
+        port=companion.DEFAULT_HTTP_PORT,
+    )
     if res.get("ok"):
-        print("  [已自动打开] 已在检测到 Tampermonkey 的浏览器中弹出安装 / 更新标签页：")
         for b in res.get("launched", []):
-            scripts_str = " + ".join(b.get("scripts", []))
-            print(f"    - {b.get('name')}: {scripts_str}")
-        skipped = res.get("skipped_no_tampermonkey") or []
-        if skipped:
-            sk_names = ", ".join(s.get("name", "?") for s in skipped)
-            print(f"  [跳过提示] 检测到 {sk_names} 尚未安装 Tampermonkey 扩展，装好扩展后重新运行本项即可自动弹出。")
-        print("  请在各浏览器弹出的 Tampermonkey 页面点击「安装 / 更新」即可生效。")
+            url_opened = (b.get("urls") or [f"http://127.0.0.1:{companion.DEFAULT_HTTP_PORT}/install"])[0]
+            print(f"  [已打开] 已在「{b.get('name')}」打开本地可视化安装中心：{url_opened}")
+        print("  请在打开的网页卡片中点击「⚡ 安装 / 更新此脚本」，再在弹出的 Tampermonkey 页面确认即可。")
         return 0
-    print("[错误] 无法自动拉起浏览器，请手动将目录中的 .user.js 拖入 Tampermonkey 面板。")
+    print(
+        f"[错误] 无法自动拉起浏览器，请手动在浏览器访问 http://127.0.0.1:{companion.DEFAULT_HTTP_PORT}/install "
+        "或将目录中的 .user.js 拖入 Tampermonkey 面板。"
+    )
     return 1
 
 
@@ -1796,7 +1833,7 @@ def run_interactive_menu(no_elevate: bool = False) -> int:
         print("  [4] 重启 / 升级后台守护与系统托盘     (PT0S 永不限时任务 + 托盘图标 + 退出自动回 SDR)")
         print("  [5] 一键切换系统 HDR10 / SDR 模式     (零弹窗直切显示器 HDR 状态)")
         print("  [6] 一键重启 Netflix / Edge 恢复 4K   (解除 GPU 崩溃降级并开启防降级锁，免地址栏)")
-        print("  [7] 一键安装 / 更新各浏览器油猴脚本   (自动识别 Edge / Chrome / Firefox 弹出脚本)")
+        print("  [7] 安装 / 更新浏览器油猴脚本         (自由选择 Edge / Chrome / Firefox 单个浏览器)")
         print("  [8] 运行全栈离线回归自检 (--test)     (验证机器码/RVA/HDR租约/容器嗅探/脱敏与打包门禁)")
         print(
             f"  [9] 切换「看 HDR 片全自动开 HDR」     (当前: {'开启 — 遇HDR片自动切屏' if auto_on else '关闭[默认] — 不自动闪黑，提供鼠标一键切HDR按钮'})"
@@ -1852,8 +1889,14 @@ def main() -> int:
     grp.add_argument("--remote-mode", action="store_true", help="Switch to Remote Desktop / Emulator Mode")
     grp.add_argument("--restart-companion", action="store_true", help="Self-test & restart Companion daemon")
     grp.add_argument("--restart-edge", action="store_true", help="Restart Edge/PWA with GPU acceleration & crash-limit bypass")
-    grp.add_argument("--install-userscripts", action="store_true", help="Open 1-click Tampermonkey install tabs for both userscripts")
+    grp.add_argument("--install-userscripts", action="store_true", help="Open local visual Tampermonkey installer page for a chosen browser")
     grp.add_argument("--test", action="store_true", help="Run full offline regression & desensitization test suite")
+    parser.add_argument(
+        "--browser",
+        choices=["edge", "chrome", "firefox", "brave", "vivaldi", "default"],
+        default=None,
+        help="Target single browser for --install-userscripts (prompts interactively when omitted)",
+    )
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON for --doctor / --status")
     parser.add_argument("--no-elevate", action="store_true", help="Never trigger interactive UAC prompt")
     args = parser.parse_args()
@@ -1883,7 +1926,7 @@ def main() -> int:
     if args.restart_edge:
         return action_restart_edge()
     if args.install_userscripts:
-        return action_install_userscripts()
+        return action_install_userscripts(browser_id=args.browser)
     if args.test:
         return action_run_regression_suite()
 
