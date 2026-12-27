@@ -1,0 +1,19 @@
+# Runtime logs, caches, and user local state
+companion_daemon.log
+companion_daemon.log.*
+rva_cache.json
+virtual_display_state.json
+companion_prefs.json
+
+# Portable Python embeddable runtime & release artifacts
+runtime/
+dist/
+build/
+
+# Python bytecode & temporary files
+__pycache__/
+*.py[cod]
+*$py.class
+*.tmp
+*.old
+*.bak
