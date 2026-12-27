@@ -29,7 +29,7 @@ import time
 import uuid
 import winreg
 
-TOOL_VERSION = "v4.0"
+TOOL_VERSION = "v4.1"
 
 # Configure UTF-8 console codepage cleanly on CP936 / CP950 / CP437 Windows consoles (#121 Item 5)
 try:

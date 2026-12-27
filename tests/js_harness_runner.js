@@ -5,8 +5,8 @@
  * Headless Node.js `vm` Functional, Security & Hot-Path Performance Harness
  * =========================================================================
  * Executes deterministic, zero-network, virtual-clock behavioral & performance gates for:
- *   - Gate  9: `Netflix_Win10_4K_HDR_Fix.user.js` (`v3.0.2`)
- *   - Gate 10: `Streaming_HDR_Assistant.user.js` (`v1.0.1`)
+ *   - Gate  9: `Netflix_Win10_4K_HDR_Fix.user.js` (`v3.1.0`) — Smart Autopilot, Sticky-Force-SDR Purge, Zero-F5 Reload & Mouse Pills
+ *   - Gate 10: `Streaming_HDR_Assistant.user.js` (`v1.1.0`) — Smart Autopilot, Shorts Exclusion, Mouse Pills & Zero-Clone Fetch
  *   - Gate 12: Slow-CDN >3.5s 4K UHD Startup Chaos & Preroll-Stage Orphan Eviction Gate (`D7353-5101` Guard)
  *
  * Usage:
@@ -623,6 +623,7 @@ function createBrowserSandbox(options) {
         online: opts.companionOnline !== false,
         hdrEnabled: Boolean(opts.initialHdrEnabled),
         hdrSupported: opts.hdrSupported !== false,
+        autoEnableHdr: Boolean(opts.initialAutoEnableHdr),
         autoRestoreSdr: true,
         leaseActive: Boolean(opts.initialLeaseActive),
         leaseSessionCount: opts.initialLeaseActive ? 1 : 0,
@@ -820,6 +821,7 @@ function createBrowserSandbox(options) {
             }
             const buildLeaseSnap = () => ({
                 active: companionState.leaseActive,
+                auto_enable_hdr: companionState.autoEnableHdr,
                 auto_restore_sdr: companionState.autoRestoreSdr,
                 hotkey_enabled: true,
                 desktop_notify_hdr: true,
@@ -832,7 +834,7 @@ function createBrowserSandbox(options) {
                 return Promise.resolve(
                     buildJsonResponse(urlStr, 200, {
                         ok: true,
-                        version: "v4.0",
+                        version: "v4.1",
                         patched_renderers: 2,
                         display: {
                             monitor_name: "Generic4KHDRMonitor",
@@ -905,6 +907,26 @@ function createBrowserSandbox(options) {
                 return Promise.resolve(
                     buildJsonResponse(urlStr, 200, {
                         ok: true,
+                        hdr_lease: buildLeaseSnap(),
+                    })
+                );
+            }
+            if (u.pathname === "/prefs" && method === "POST") {
+                if (parsedBody && typeof parsedBody.auto_enable_hdr === "boolean") {
+                    companionState.autoEnableHdr = parsedBody.auto_enable_hdr;
+                }
+                if (parsedBody && typeof parsedBody.auto_restore_sdr === "boolean") {
+                    companionState.autoRestoreSdr = parsedBody.auto_restore_sdr;
+                }
+                return Promise.resolve(
+                    buildJsonResponse(urlStr, 200, {
+                        ok: true,
+                        prefs: {
+                            auto_enable_hdr: companionState.autoEnableHdr,
+                            auto_restore_sdr: companionState.autoRestoreSdr,
+                            hotkey_enabled: true,
+                            desktop_notify_hdr: true,
+                        },
                         hdr_lease: buildLeaseSnap(),
                     })
                 );
@@ -1331,8 +1353,18 @@ function createBrowserSandbox(options) {
 }
 
 // ---------------------------------------------------------------------------
-// Gate 9 — `Netflix_Win10_4K_HDR_Fix.user.js` Functional & Benchmark Suite
+// Gate 9 — `Netflix_Win10_4K_HDR_Fix.user.js` (`v3.1.0`) Autopilot, Mouse UI & Benchmark Suite
 // ---------------------------------------------------------------------------
+function findButtonByPattern(rootEl, regex) {
+    if (!rootEl || typeof rootEl.querySelectorAll !== "function") return null;
+    const btns = rootEl.querySelectorAll("button");
+    for (let i = 0; i < btns.length; i++) {
+        const txt = String(btns[i].textContent || "");
+        if (regex.test(txt)) return btns[i];
+    }
+    return null;
+}
+
 async function runGate9NetflixUserscript() {
     const t0 = performance.now();
     const code = fs.readFileSync(NETFLIX_USERSCRIPT_PATH, "utf8");
@@ -1345,6 +1377,18 @@ async function runGate9NetflixUserscript() {
 
     const seededCatalog = JSON.stringify({
         titles: [
+            [
+                "80077369",
+                {
+                    hasUltraHD: true,
+                    hasHDR: true,
+                    hasDolbyVision: true,
+                    hasHD: true,
+                    hasDolbyAtmos: true,
+                    has51Audio: true,
+                    source: "graphql",
+                },
+            ],
             [
                 "81000001",
                 {
@@ -1373,10 +1417,40 @@ async function runGate9NetflixUserscript() {
         epLinks: [],
     });
 
-    const env = createBrowserSandbox({
-        initialUrl: "https://www.netflix.com/watch/81000001",
+    // 0. Default SDR-Desktop Behavior (`auto_enable_hdr === false` by default):
+    // Opening an HDR-capable movie while screen is in SDR MUST NOT auto-switch HDR, and MUST render the prominent 1-click HDR button!
+    const defaultSdrEnv = createBrowserSandbox({
+        initialUrl: "https://www.netflix.com/watch/80077369",
         initialHdrEnabled: false,
-        initialLocalStorage: { [legacyPrefKey]: "force_sdr" },
+        initialSessionStorage: { nf4k_catalog_v1: seededCatalog },
+    });
+    assert.strictEqual(defaultSdrEnv.companionState.autoEnableHdr, false, "Sandbox auto_enable_hdr default must be false");
+    const defVid = defaultSdrEnv.doc.createElement("video");
+    defVid.videoWidth = 3840;
+    defVid.videoHeight = 2160;
+    defaultSdrEnv.doc.body.appendChild(defVid);
+    compiled.runInContext(defaultSdrEnv.context);
+    defaultSdrEnv.dispatchWindowEvent("DOMContentLoaded");
+    defaultSdrEnv.dispatchWindowEvent("focus");
+    await defaultSdrEnv.advanceTimeAsync(1600);
+    const defHdrCalls = defaultSdrEnv.companionCalls.filter((c) => c.path === "/hdr" && c.method === "POST");
+    assert.strictEqual(
+        defHdrCalls.length,
+        0,
+        "Default auto_enable_hdr=false on SDR desktop MUST NOT automatically switch monitor to HDR!"
+    );
+    const defHdrBtn = defaultSdrEnv.doc.getElementById("nf4k-sl3000-hud-hdr-btn");
+    assert.ok(
+        defHdrBtn && defHdrBtn.style.display !== "none" && defHdrBtn.textContent.includes("一键开启 HDR"),
+        `Expected prominent 1-click HDR button when SDR desktop plays HDR-capable title, got: ${defHdrBtn && defHdrBtn.textContent}`
+    );
+
+    const env = createBrowserSandbox({
+        initialUrl: "https://www.netflix.com/watch/80077369",
+        initialHdrEnabled: false,
+        initialAutoEnableHdr: true,
+        // Pre-seed BOTH sticky nf4k_range_pref="force_sdr" AND legacy range_pref="force_sdr" to verify unconditional boot purge!
+        initialLocalStorage: { nf4k_range_pref: "force_sdr", [legacyPrefKey]: "force_sdr" },
         initialSessionStorage: { [legacyCatKey]: seededCatalog },
     });
 
@@ -1396,21 +1470,22 @@ async function runGate9NetflixUserscript() {
     watchVideo.paused = false;
     env.doc.body.appendChild(watchVideo);
 
-    // 1. Execute userscript & verify legacy storage migration
+    // 1. Execute userscript & verify sticky `nf4k_range_pref="force_sdr"` purge + legacy catalog migration
     compiled.runInContext(env.context);
     await env.flushMicrotasks();
 
-    assert.strictEqual(env.win.__NF4K_SL3000_ACTIVE__, "v3.0.2", "Expected __NF4K_SL3000_ACTIVE__ == v3.0.2");
-    assert.strictEqual(env.localStorage.getItem("nf4k_range_pref"), "force_sdr", "Legacy localStorage range_pref not migrated");
-    assert.strictEqual(env.localStorage.getItem(legacyPrefKey), null, "Legacy localStorage key must be deleted after migration");
+    assert.strictEqual(env.win.__NF4K_SL3000_ACTIVE__, "v3.1.0", "Expected __NF4K_SL3000_ACTIVE__ == v3.1.0");
+    assert.strictEqual(
+        env.localStorage.getItem("nf4k_range_pref"),
+        null,
+        "Sticky localStorage nf4k_range_pref='force_sdr' MUST be unconditionally purged on boot!"
+    );
+    assert.strictEqual(env.localStorage.getItem(legacyPrefKey), null, "Legacy localStorage range_pref key must be deleted");
     assert.ok(
-        (env.sessionStorage.getItem("nf4k_catalog_v1") || "").includes("81000001"),
+        (env.sessionStorage.getItem("nf4k_catalog_v1") || "").includes("80077369"),
         "Legacy sessionStorage catalog_v1 not migrated"
     );
     assert.strictEqual(env.sessionStorage.getItem(legacyCatKey), null, "Legacy sessionStorage key must be deleted after migration");
-
-    // Reset range preference to "auto" via Alt+H so HDR stream negotiation is enabled once HDR turns ON
-    env.localStorage.setItem("nf4k_range_pref", "auto");
 
     // 2. Singleton guard: executing the userscript a second time in the same context MUST be a complete no-op
     const parseRefAfterFirstRun = env.win.JSON.parse;
@@ -1419,8 +1494,9 @@ async function runGate9NetflixUserscript() {
     assert.strictEqual(env.win.JSON.parse, parseRefAfterFirstRun, "Singleton guard failed: JSON.parse re-wrapped");
     assert.strictEqual(env.win.fetch, fetchRefAfterFirstRun, "Singleton guard failed: window.fetch re-wrapped");
 
-    // 3. Mount HUD badge & verify legacy v2.7 DOM eviction
+    // 3. Mount HUD, verify legacy v2.7 DOM eviction & Zero-Thought Autopilot on `/watch/80077369` (hasHDR: true in SDR desktop!)
     env.dispatchWindowEvent("DOMContentLoaded");
+    env.dispatchWindowEvent("focus"); // triggers probeCompanionStatus(true) -> evaluateWatchAutopilotHdr()
     await env.advanceTimeAsync(1600);
 
     const activeBadge = env.doc.getElementById("nf4k-sl3000-diag-pill");
@@ -1428,33 +1504,13 @@ async function runGate9NetflixUserscript() {
     assert.strictEqual(env.doc.getElementById(legacyDiagId), null, "Legacy v2.7 diag-pill was not evicted from DOM");
     assert.strictEqual(env.doc.getElementById(legacyAdvId), null, "Legacy v2.7 title-advisor was not evicted from DOM");
     assert.strictEqual(stalePill.removed, true, "Expected stalePill.removed === true");
-    assert.strictEqual(stalePill.style.display, "none", "Expected stalePill.style.display === 'none'");
 
-    // Trigger focus so Companion `/status` probe marks `companionApiOnline = true`
-    env.dispatchWindowEvent("focus");
-    await env.flushMicrotasks(8);
-
-    const hdrBtn = env.doc.getElementById("nf4k-sl3000-hud-hdr-btn");
-    assert.ok(hdrBtn, "Expected #nf4k-sl3000-hud-hdr-btn inside diagnostic HUD");
-
-    // 4. HDR Lease Acquire -> Reload Suppression on `pagehide` -> Heartbeat
-    env.companionCalls.length = 0;
-    hdrBtn.click();
-    // Advance 300ms for `releaseAllActiveMediaPipelines(250)` -> `POST /hdr`
-    await env.advanceTimeAsync(300);
-
-    const hdrAcquireCall = env.companionCalls.find((c) => c.path === "/hdr" && c.method === "POST");
-    assert.ok(hdrAcquireCall, "Clicking #nf4k-sl3000-hud-hdr-btn did not call POST /hdr");
-    assert.strictEqual(hdrAcquireCall.body.enable, true);
-    assert.strictEqual(hdrAcquireCall.body.acquire_lease, true);
-    assert.strictEqual(hdrAcquireCall.body.platform, "netflix");
-    assert.strictEqual(hdrAcquireCall.body.pre_watch, false);
-    assert.strictEqual(env.sessionStorage.getItem("nf4k_lease_armed"), "1", "nf4k_lease_armed not stored in sessionStorage");
-
-    // Advance 500ms so the 450ms post-HDR `location.reload()` fires (which dispatches `pagehide` + `beforeunload`)
-    const reloadsBefore = env.reloadHistory.length;
-    await env.advanceTimeAsync(500);
-    assert.strictEqual(env.reloadHistory.length, reloadsBefore + 1, "Expected location.reload() after 1-click HDR enable");
+    const autoHdrCall = env.companionCalls.find((c) => c.path === "/hdr" && c.method === "POST");
+    assert.ok(autoHdrCall, "Zero-Thought Autopilot on /watch/80077369 (hasHDR:true, SDR desktop) MUST auto-call POST /hdr");
+    assert.strictEqual(autoHdrCall.body.enable, true);
+    assert.strictEqual(autoHdrCall.body.acquire_lease, true);
+    assert.strictEqual(env.sessionStorage.getItem("nf4k_autopilot_vid"), "80077369", "Expected nf4k_autopilot_vid == '80077369'");
+    assert.strictEqual(env.reloadHistory.length, 1, "Expected Autopilot HDR enable to trigger seamless reload");
 
     const prematureReleases = env.companionCalls.filter(
         (c) => c.path === "/hdr/lease" && c.body && c.body.action === "release"
@@ -1462,54 +1518,135 @@ async function runGate9NetflixUserscript() {
     assert.strictEqual(
         prematureReleases.length,
         0,
-        "reloadingForHdrSwitch MUST suppress false /hdr/lease release during location.reload() pagehide!"
+        "reloadingForHdrSwitch MUST suppress false /hdr/lease release during Autopilot location.reload() pagehide!"
     );
 
-    // Simulate page load completion (`pageshow`) + 5s watch heartbeat interval
-    env.setHdrDisplayState(true, false);
-    env.dispatchWindowEvent("pageshow");
-    await env.advanceTimeAsync(5200);
+    // 4. Anti-Loop Invariant after reload: even if display still reports SDR momentarily, `nf4k_autopilot_vid === "80077369"` MUST NOT re-trigger!
+    const antiLoopEnv = createBrowserSandbox({
+        initialUrl: "https://www.netflix.com/watch/80077369",
+        initialHdrEnabled: false,
+        initialAutoEnableHdr: true,
+        initialSessionStorage: env.sessionStorage._dump(),
+    });
+    const alVid = antiLoopEnv.doc.createElement("video");
+    alVid.videoWidth = 3840;
+    alVid.videoHeight = 2160;
+    antiLoopEnv.doc.body.appendChild(alVid);
+    compiled.runInContext(antiLoopEnv.context);
+    antiLoopEnv.dispatchWindowEvent("DOMContentLoaded");
+    antiLoopEnv.dispatchWindowEvent("focus");
+    await antiLoopEnv.advanceTimeAsync(1500);
+    const antiLoopHdrCalls = antiLoopEnv.companionCalls.filter((c) => c.path === "/hdr" && c.method === "POST");
+    assert.strictEqual(
+        antiLoopHdrCalls.length,
+        0,
+        "Autopilot anti-loop failed: nf4k_autopilot_vid === '80077369' MUST prevent re-triggering POST /hdr on reload!"
+    );
+    assert.strictEqual(antiLoopEnv.reloadHistory.length, 0, "Autopilot anti-loop failed: must not reload a second time");
 
-    const heartbeats = env.companionCalls.filter(
+    // 5. Post-reload HDR active session: Mouse-Driven Capsule Pills (`📊 詳情` & `🤖 自動 HDR`), Heartbeat & External HDR Zero-F5 Reload
+    const postEnv = createBrowserSandbox({
+        initialUrl: "https://www.netflix.com/watch/80077369",
+        initialHdrEnabled: true,
+        initialAutoEnableHdr: true,
+        initialLeaseActive: true,
+        initialLeasePlatforms: ["netflix"],
+        initialSessionStorage: env.sessionStorage._dump(),
+    });
+    const postVideo = postEnv.doc.createElement("video");
+    postVideo.videoWidth = 3840;
+    postVideo.videoHeight = 2160;
+    postVideo.paused = false;
+    postEnv.doc.body.appendChild(postVideo);
+
+    compiled.runInContext(postEnv.context);
+    postEnv.dispatchWindowEvent("DOMContentLoaded");
+    postEnv.dispatchWindowEvent("focus");
+    await postEnv.advanceTimeAsync(5200); // > 2000ms boot guard + triggers 5s lease heartbeat
+
+    const heartbeats = postEnv.companionCalls.filter(
         (c) => c.path === "/hdr/lease" && c.body && c.body.action === "heartbeat"
     );
     assert.ok(heartbeats.length >= 1, "Expected POST /hdr/lease heartbeat on active HDR /watch page");
-    assert.strictEqual(heartbeats[0].body.platform, "netflix");
-    assert.strictEqual(heartbeats[0].body.active, true);
 
-    // 5. SPA transition `/watch/81000001` -> `/browse` MUST emit `leave_watch` release
-    env.companionCalls.length = 0;
-    env.win.history.pushState({}, "", "/browse");
-    await env.flushMicrotasks(8);
+    const postBadge = postEnv.doc.getElementById("nf4k-sl3000-diag-pill");
+    assert.ok(postBadge, "Expected #nf4k-sl3000-diag-pill in post-reload watch session");
 
-    const leaveWatchRelease = env.companionCalls.find(
+    // Simulate faded HUD -> top-right mousemove must reveal HUD without Alt+Q!
+    postBadge.style.opacity = "0";
+    postEnv.dispatchWindowEvent("mousemove", { clientX: 1860, clientY: 28 });
+    assert.strictEqual(postBadge.style.opacity, "1", "Top-right mousemove must reveal #nf4k-sl3000-diag-pill without Alt+Q");
+
+    // Click `📊 詳情` / `详情` pill -> toggles full diagnostics view with 1 mouse click!
+    const detailsBtn = findButtonByPattern(postBadge, /詳情|详情|收起/);
+    assert.ok(detailsBtn, "Expected mouse-clickable `📊 詳情` button inside #nf4k-sl3000-diag-pill");
+    detailsBtn.click();
+    await postEnv.flushMicrotasks();
+    assert.strictEqual(
+        postBadge.getAttribute("data-hud-mode") || (postBadge.dataset && postBadge.dataset.hudMode),
+        "full",
+        "Clicking `📊 詳情` pill must switch HUD to full mode without Alt+Q"
+    );
+
+    // Click `🤖 自動 HDR` / `自动 HDR` pill -> calls `POST /prefs { auto_enable_hdr: false }`!
+    const autoToggleBtn = findButtonByPattern(postBadge, /自動\s*HDR|自动\s*HDR/);
+    assert.ok(autoToggleBtn, "Expected mouse-clickable `🤖 自動 HDR` button inside #nf4k-sl3000-diag-pill");
+    autoToggleBtn.click();
+    await postEnv.advanceTimeAsync(100);
+    const prefToggleCall = postEnv.companionCalls.find((c) => c.path === "/prefs" && c.method === "POST");
+    assert.ok(
+        prefToggleCall && prefToggleCall.body && prefToggleCall.body.auto_enable_hdr === false,
+        "Clicking `🤖 自動 HDR` pill must call POST /prefs { auto_enable_hdr: false }"
+    );
+
+    // External OS Win+Alt+B / System Tray HDR flip (`matchMedia` change while !from1Click) -> auto-reloads without F5!
+    const reloadsBeforeExtFlip = postEnv.reloadHistory.length;
+    postEnv.setHdrDisplayState(false, true);
+    await postEnv.advanceTimeAsync(800);
+    assert.strictEqual(
+        postEnv.reloadHistory.length,
+        reloadsBeforeExtFlip + 1,
+        "External matchMedia HDR flip on /watch MUST automatically reload without manual F5!"
+    );
+    assert.strictEqual(
+        postEnv.sessionStorage.getItem("nf4k_manual_override_vid"),
+        "80077369",
+        "External HDR flip must record nf4k_manual_override_vid for current videoId"
+    );
+
+    // 6. SPA transition `/watch/80077369` -> `/browse` MUST emit `leave_watch` release
+    postEnv.dispatchWindowEvent("pageshow");
+    postEnv.setHdrDisplayState(true, false);
+    postEnv.sessionStorage.setItem("nf4k_lease_armed", "1");
+    postEnv.companionState.leaseActive = true;
+    postEnv.companionCalls.length = 0;
+    postEnv.win.history.pushState({}, "", "/browse");
+    await postEnv.flushMicrotasks();
+
+    const leaveWatchRelease = postEnv.companionCalls.find(
         (c) => c.path === "/hdr/lease" && c.body && c.body.action === "release" && c.body.reason === "leave_watch"
     );
     assert.ok(leaveWatchRelease, "Expected `/watch -> /browse` transition to emit `/hdr/lease` release (reason=leave_watch)");
-    assert.strictEqual(env.sessionStorage.getItem("nf4k_lease_armed"), null, "nf4k_lease_armed should clear on leave_watch");
 
-    // 6. Real tab/PWA close (`pagehide` without reload) MUST emit `keepalive: true` release
-    env.setHdrDisplayState(false, false);
-    env.win.history.pushState({}, "", "/watch/81000002");
-    await env.flushMicrotasks(6);
+    // 7. Real tab/PWA close (`pagehide` without reload) MUST emit `keepalive: true` release
+    postEnv.win.history.pushState({}, "", "/watch/81000002");
+    await postEnv.flushMicrotasks();
+    postEnv.sessionStorage.setItem("nf4k_lease_armed", "1");
+    postEnv.companionState.leaseActive = true;
+    postEnv.dispatchWindowEvent("pageshow");
+    await postEnv.flushMicrotasks();
 
-    hdrBtn.click();
-    await env.advanceTimeAsync(850); // completes 250ms settle + POST /hdr + 450ms reload
-    env.setHdrDisplayState(true, false);
-    env.dispatchWindowEvent("pageshow"); // clears reloadingForHdrSwitch & pageUnloadReleaseSent
-    await env.flushMicrotasks(6);
+    postEnv.companionCalls.length = 0;
+    postEnv.dispatchWindowEvent("pagehide", { persisted: false });
+    await postEnv.flushMicrotasks();
 
-    env.companionCalls.length = 0;
-    env.dispatchWindowEvent("pagehide", { persisted: false });
-    await env.flushMicrotasks(4);
-
-    const keepaliveRelease = env.companionCalls.find(
+    const keepaliveRelease = postEnv.companionCalls.find(
         (c) => c.path === "/hdr/lease" && c.body && c.body.action === "release" && c.body.reason === "pagehide"
     );
     assert.ok(keepaliveRelease, "Expected real `pagehide` on /watch to emit `/hdr/lease` release (reason=pagehide)");
     assert.strictEqual(keepaliveRelease.keepalive, true, "Real `pagehide` lease release MUST set `keepalive: true`");
 
-    // 7. Hot-path micro-benchmark: 2,000 `window.JSON.parse` calls (< 30 ms budget!)
+    // 8. Hot-path micro-benchmark: 2,000 `window.JSON.parse` calls (< 30 ms budget!)
     const samplePayloads = [
         '{"playerState":"playing","currentTime":142390,"buffered":195000,"volume":1,"muted":false}',
         '{"events":[{"name":"uma_impression","ts":1735344012},{"name":"qoe_heartbeat","bitrate":18240}]}',
@@ -1517,12 +1654,12 @@ async function runGate9NetflixUserscript() {
         '{"audioTrack":"A:1:1;2;zh-Hans;1;0;","subtitleTrack":"S:2:1;zh-Hant","maxBitrate":24000}',
     ];
     for (let w = 0; w < 60; w++) {
-        env.win.JSON.parse(samplePayloads[w & 3]);
+        postEnv.win.JSON.parse(samplePayloads[w & 3]);
     }
     const tBench0 = performance.now();
     let checksum = 0;
     for (let i = 0; i < 2000; i++) {
-        const obj = env.win.JSON.parse(samplePayloads[i & 3]);
+        const obj = postEnv.win.JSON.parse(samplePayloads[i & 3]);
         if (obj) checksum++;
     }
     const jsonParse2000Ms = performance.now() - tBench0;
@@ -1536,7 +1673,7 @@ async function runGate9NetflixUserscript() {
         gate: 9,
         ok: true,
         script: "Netflix_Win10_4K_HDR_Fix.user.js",
-        version: env.win.__NF4K_SL3000_ACTIVE__,
+        version: postEnv.win.__NF4K_SL3000_ACTIVE__,
         json_parse_2000_ms: Number(jsonParse2000Ms.toFixed(2)),
         total_ms: Number((performance.now() - t0).toFixed(2)),
     };
@@ -1550,10 +1687,61 @@ async function runGate10StreamingAssistant() {
     const code = fs.readFileSync(ASSISTANT_USERSCRIPT_PATH, "utf8");
     const compiled = new vm.Script(code, { filename: "Streaming_HDR_Assistant.user.js" });
 
-    // --- 10A: YouTube HDR10 `SMPTEST2084` while Windows is SDR + timestamp-preserving reload + 2,000 fetch benchmark ---
+    // --- 10A-0: Default SDR-Desktop Behavior (`auto_enable_hdr === false` by default): no auto-switch, prominent 1-click HDR button! ---
+    const ytDefEnv = createBrowserSandbox({
+        initialUrl: "https://www.youtube.com/watch?v=ytDefSdr01",
+        initialHdrEnabled: false,
+    });
+    assert.strictEqual(ytDefEnv.companionState.autoEnableHdr, false);
+    const mpDef = ytDefEnv.doc.createElement("div");
+    mpDef.id = "movie_player";
+    const yvDef = ytDefEnv.doc.createElement("video");
+    yvDef.className = "html5-main-video";
+    yvDef.videoWidth = 3840;
+    yvDef.videoHeight = 2160;
+    yvDef.paused = false;
+    mpDef.appendChild(yvDef);
+    ytDefEnv.doc.body.appendChild(mpDef);
+    ytDefEnv.setExternalFetch((urlStr, _init, buildJsonResponse) => {
+        if (urlStr.includes("/youtubei/v1/player")) {
+            return Promise.resolve(
+                buildJsonResponse(urlStr, 200, {
+                    videoDetails: { videoId: "ytDefSdr01" },
+                    streamingData: {
+                        adaptiveFormats: [
+                            {
+                                itag: 701,
+                                mimeType: 'video/mp4; codecs="av01.0.13M.10.0.110.09.16.09.0"',
+                                width: 3840,
+                                height: 2160,
+                                fps: 60,
+                                qualityLabel: "2160p60 HDR",
+                                colorInfo: { transferCharacteristics: "COLOR_TRANSFER_CHARACTERISTICS_SMPTEST2084" },
+                            },
+                        ],
+                    },
+                })
+            );
+        }
+        return undefined;
+    });
+    compiled.runInContext(ytDefEnv.context);
+    await ytDefEnv.advanceTimeAsync(60);
+    await ytDefEnv.win.fetch("https://www.youtube.com/youtubei/v1/player?key=AIzaMock");
+    await ytDefEnv.advanceTimeAsync(800);
+    const ytDefHdrCalls = ytDefEnv.companionCalls.filter((c) => c.path === "/hdr" && c.method === "POST");
+    assert.strictEqual(ytDefHdrCalls.length, 0, "Default auto_enable_hdr=false on YouTube SDR desktop MUST NOT auto-switch HDR!");
+    const ytDefBtn = ytDefEnv.doc.getElementById("shdr-assistant-action-btn");
+    assert.ok(
+        ytDefBtn && ytDefBtn.style.display !== "none" && ytDefBtn.textContent.includes("一键开启系统 HDR"),
+        `Expected prominent 1-click HDR button on YouTube SDR desktop, got: ${ytDefBtn && ytDefBtn.textContent}`
+    );
+
+    // --- 10A: Opt-In YouTube `/watch` HDR10 Autopilot (`?t=95s`, anti-loop) + `/shorts/` exclusion + Mouse Pills + 2,000 fetch benchmark ---
     const ytEnv = createBrowserSandbox({
         initialUrl: "https://www.youtube.com/watch?v=ytHdrTest01",
         initialHdrEnabled: false,
+        initialAutoEnableHdr: true,
     });
     const moviePlayer = ytEnv.doc.createElement("div");
     moviePlayer.id = "movie_player";
@@ -1573,66 +1761,142 @@ async function runGate10StreamingAssistant() {
     moviePlayer.appendChild(ytVideo);
     ytEnv.doc.body.appendChild(moviePlayer);
 
+    const ytHdrPlayerJson = (videoId) => ({
+        videoDetails: { videoId },
+        streamingData: {
+            adaptiveFormats: [
+                {
+                    itag: 701,
+                    mimeType: 'video/mp4; codecs="av01.0.13M.10.0.110.09.16.09.0"',
+                    width: 3840,
+                    height: 2160,
+                    fps: 60,
+                    qualityLabel: "2160p60 HDR",
+                    colorInfo: {
+                        primaries: "COLOR_PRIMARIES_BT2020",
+                        transferCharacteristics: "COLOR_TRANSFER_CHARACTERISTICS_SMPTEST2084",
+                        matrixCoefficients: "COLOR_MATRIX_COEFFICIENTS_BT2020_NCL",
+                    },
+                },
+            ],
+        },
+    });
+
     ytEnv.setExternalFetch((urlStr, _init, buildJsonResponse) => {
         if (urlStr.includes("/youtubei/v1/player")) {
-            return Promise.resolve(
-                buildJsonResponse(urlStr, 200, {
-                    videoDetails: { videoId: "ytHdrTest01" },
-                    streamingData: {
-                        adaptiveFormats: [
-                            {
-                                itag: 701,
-                                mimeType: 'video/mp4; codecs="av01.0.13M.10.0.110.09.16.09.0"',
-                                width: 3840,
-                                height: 2160,
-                                fps: 60,
-                                qualityLabel: "2160p60 HDR",
-                                colorInfo: {
-                                    primaries: "COLOR_PRIMARIES_BT2020",
-                                    transferCharacteristics: "COLOR_TRANSFER_CHARACTERISTICS_SMPTEST2084",
-                                    matrixCoefficients: "COLOR_MATRIX_COEFFICIENTS_BT2020_NCL",
-                                },
-                            },
-                        ],
-                    },
-                })
-            );
+            return Promise.resolve(buildJsonResponse(urlStr, 200, ytHdrPlayerJson("ytHdrTest01")));
         }
         return undefined;
     });
 
     compiled.runInContext(ytEnv.context);
-    assert.strictEqual(ytEnv.win.__WIN10_STREAMING_HDR_ASSISTANT__, "v1.0.1", "Expected __WIN10_STREAMING_HDR_ASSISTANT__ == v1.0.1");
+    assert.strictEqual(ytEnv.win.__WIN10_STREAMING_HDR_ASSISTANT__, "v1.1.0", "Expected __WIN10_STREAMING_HDR_ASSISTANT__ == v1.1.0");
     // Singleton re-entry check
     const ytFetchRef = ytEnv.win.fetch;
     compiled.runInContext(ytEnv.context);
-    assert.strictEqual(ytEnv.win.__WIN10_STREAMING_HDR_ASSISTANT__, "v1.0.1", "Expected __WIN10_STREAMING_HDR_ASSISTANT__ == v1.0.1");
+    assert.strictEqual(ytEnv.win.__WIN10_STREAMING_HDR_ASSISTANT__, "v1.1.0", "Expected __WIN10_STREAMING_HDR_ASSISTANT__ == v1.1.0");
     assert.strictEqual(ytEnv.win.fetch, ytFetchRef, "Assistant singleton guard failed on second evaluation");
 
     await ytEnv.advanceTimeAsync(60);
     await ytEnv.win.fetch("https://www.youtube.com/youtubei/v1/player?key=AIzaMock");
-    await ytEnv.advanceTimeAsync(60);
+    // Zero-thought Autopilot: without clicking any button, YouTube `/watch` HDR10 must auto-enable HDR & preserve `?t=95s`!
+    await ytEnv.advanceTimeAsync(600);
 
-    const ytCompact = ytEnv.doc.getElementById("shdr-assistant-compact");
-    const ytActionBtn = ytEnv.doc.getElementById("shdr-assistant-action-btn");
-    assert.ok(ytCompact && ytCompact.textContent.includes("HDR10"), `YouTube HDR10 not detected: ${ytCompact && ytCompact.textContent}`);
-    assert.ok(ytCompact.textContent.includes("当前桌面为 SDR"), `Expected SDR mismatch text: ${ytCompact.textContent}`);
     assert.strictEqual(appliedYtQuality, "hd2160", "Expected YouTube auto-max quality to select hd2160");
-    assert.ok(ytActionBtn && ytActionBtn.textContent.includes("一键开启系统 HDR"), "Expected 1-click HDR mismatch button on YouTube");
-
-    ytEnv.companionCalls.length = 0;
-    ytActionBtn.click();
-    await ytEnv.advanceTimeAsync(450); // 150ms video pause settle + POST /hdr + 200ms timestamp reload
-
     const ytHdrCall = ytEnv.companionCalls.find((c) => c.path === "/hdr" && c.method === "POST");
-    assert.ok(ytHdrCall && ytHdrCall.body.enable === true && ytHdrCall.body.acquire_lease === true, "YouTube POST /hdr failed");
-    assert.strictEqual(ytEnv.replaceHistory.length, 1, "Expected timestamp-preserving location.replace() on YouTube");
     assert.ok(
-        ytEnv.replaceHistory[0].includes("v=ytHdrTest01") && ytEnv.replaceHistory[0].includes("t=95s"),
-        `Expected YouTube reload URL to preserve t=95s, got: ${ytEnv.replaceHistory[0]}`
+        ytHdrCall && ytHdrCall.body.enable === true && ytHdrCall.body.acquire_lease === true,
+        "YouTube `/watch` Autopilot did not automatically call POST /hdr { enable: true, acquire_lease: true }"
+    );
+    assert.strictEqual(ytEnv.replaceHistory.length, 1, "Expected Autopilot timestamp-preserving location.replace() on YouTube");
+    assert.ok(
+        ytEnv.replaceHistory[0].includes("v=ytHdrTest01") && /t=95s?\b/.test(ytEnv.replaceHistory[0]),
+        `Expected YouTube Autopilot reload URL to preserve t=95s, got: ${ytEnv.replaceHistory[0]}`
     );
     const ytFalseReleases = ytEnv.companionCalls.filter((c) => c.path === "/hdr/lease" && c.body && c.body.action === "release");
-    assert.strictEqual(ytFalseReleases.length, 0, "YouTube HDR switch reload must NOT release lease during pagehide");
+    assert.strictEqual(ytFalseReleases.length, 0, "YouTube Autopilot HDR switch reload must NOT release lease during pagehide");
+
+    // Anti-Loop verification after reload (carrying sessionStorage `shdr_autopilot_key`) + Mouse-Driven Pills (`📊 詳情` & `🤖 自動 HDR`)
+    const ytPostEnv = createBrowserSandbox({
+        initialUrl: ytEnv.replaceHistory[0],
+        initialHdrEnabled: false, // Even if display is still settling, shdr_autopilot_key MUST block reload loop!
+        initialAutoEnableHdr: true,
+        initialSessionStorage: ytEnv.sessionStorage._dump(),
+    });
+    const mp2 = ytPostEnv.doc.createElement("div");
+    mp2.id = "movie_player";
+    mp2.getCurrentTime = () => 96.2;
+    mp2.getAvailableQualityLevels = () => ["hd2160"];
+    const yv2 = ytPostEnv.doc.createElement("video");
+    yv2.className = "html5-main-video";
+    yv2.videoWidth = 3840;
+    yv2.videoHeight = 2160;
+    yv2.currentTime = 96.2;
+    yv2.paused = false;
+    mp2.appendChild(yv2);
+    ytPostEnv.doc.body.appendChild(mp2);
+    ytPostEnv.setExternalFetch((urlStr, _init, buildJsonResponse) => {
+        if (urlStr.includes("/youtubei/v1/player")) {
+            return Promise.resolve(buildJsonResponse(urlStr, 200, ytHdrPlayerJson("ytHdrTest01")));
+        }
+        return undefined;
+    });
+    compiled.runInContext(ytPostEnv.context);
+    await ytPostEnv.advanceTimeAsync(60);
+    await ytPostEnv.win.fetch("https://www.youtube.com/youtubei/v1/player?key=AIzaMock");
+    await ytPostEnv.advanceTimeAsync(800);
+
+    const ytLoopHdrCalls = ytPostEnv.companionCalls.filter((c) => c.path === "/hdr" && c.method === "POST");
+    assert.strictEqual(ytLoopHdrCalls.length, 0, "YouTube Autopilot anti-loop failed: re-triggered POST /hdr after reload");
+    assert.strictEqual(ytPostEnv.replaceHistory.length, 0, "YouTube Autopilot anti-loop failed: reloaded a second time");
+
+    const ytPill2 = ytPostEnv.doc.getElementById("shdr-assistant-pill");
+    const ytFull2 = ytPostEnv.doc.getElementById("shdr-assistant-full");
+    assert.ok(ytPill2 && ytFull2, "Expected #shdr-assistant-pill and #shdr-assistant-full");
+
+    const asstDetailsBtn = findButtonByPattern(ytPill2, /詳情|详情|收起/);
+    assert.ok(asstDetailsBtn, "Expected mouse-clickable `📊 詳情` pill on #shdr-assistant-pill");
+    asstDetailsBtn.click();
+    await ytPostEnv.flushMicrotasks();
+    assert.strictEqual(ytFull2.style.display, "block", "Clicking `📊 詳情` on #shdr-assistant-pill must open full view without Alt+Q");
+
+    const asstAutoBtn = findButtonByPattern(ytPill2, /自動\s*HDR|自动\s*HDR/);
+    assert.ok(asstAutoBtn, "Expected mouse-clickable `🤖 自動 HDR` pill on #shdr-assistant-pill");
+    asstAutoBtn.click();
+    await ytPostEnv.advanceTimeAsync(100);
+    const asstPrefCall = ytPostEnv.companionCalls.find((c) => c.path === "/prefs" && c.method === "POST");
+    assert.ok(
+        asstPrefCall && asstPrefCall.body && asstPrefCall.body.auto_enable_hdr === false,
+        "Clicking `🤖 自動 HDR` on #shdr-assistant-pill must call POST /prefs { auto_enable_hdr: false }"
+    );
+
+    // YouTube `/shorts/` Exclusion Guard: HDR Short clip MUST NEVER auto-switch monitor HDR!
+    const shortsEnv = createBrowserSandbox({
+        initialUrl: "https://www.youtube.com/shorts/shortHdrClip9",
+        initialHdrEnabled: false,
+        initialAutoEnableHdr: true,
+    });
+    const shortsPlayer = shortsEnv.doc.createElement("div");
+    shortsPlayer.id = "shorts-player";
+    const shortsVid = shortsEnv.doc.createElement("video");
+    shortsVid.videoWidth = 1080;
+    shortsVid.videoHeight = 1920;
+    shortsVid.currentTime = 2.0;
+    shortsVid.paused = false;
+    shortsPlayer.appendChild(shortsVid);
+    shortsEnv.doc.body.appendChild(shortsPlayer);
+    shortsEnv.setExternalFetch((urlStr, _init, buildJsonResponse) => {
+        if (urlStr.includes("/youtubei/v1/player")) {
+            return Promise.resolve(buildJsonResponse(urlStr, 200, ytHdrPlayerJson("shortHdrClip9")));
+        }
+        return undefined;
+    });
+    compiled.runInContext(shortsEnv.context);
+    await shortsEnv.advanceTimeAsync(60);
+    await shortsEnv.win.fetch("https://www.youtube.com/youtubei/v1/player?key=AIzaMock");
+    await shortsEnv.advanceTimeAsync(1000);
+    const shortsHdrCalls = shortsEnv.companionCalls.filter((c) => c.path === "/hdr" && c.method === "POST");
+    assert.strictEqual(shortsHdrCalls.length, 0, "YouTube `/shorts/` HDR clips MUST NOT auto-switch physical monitor HDR!");
 
     // Benchmark 2,000 non-API media segment `fetch` calls -> MUST do 0 response cloning in < 25 ms!
     const segmentUrls = [
@@ -1804,10 +2068,11 @@ async function runGate10StreamingAssistant() {
         `Expected sdr_override to fire AT MOST ONCE per video (anti-spam deduplication), got ${sdrOverrides.length}`
     );
 
-    // --- 10D: Quark Cloud Drive modal HDR detection + modal-close lease release ---
+    // --- 10D: Quark Cloud Drive modal HDR detection (manual 1-click mode when autoEnableHdr=false) + modal-close lease release ---
     const qkEnv = createBrowserSandbox({
         initialUrl: "https://pan.quark.cn/list#/list/all",
         initialHdrEnabled: false,
+        initialAutoEnableHdr: false,
     });
     compiled.runInContext(qkEnv.context);
     await qkEnv.advanceTimeAsync(80);

@@ -43,7 +43,7 @@ import urllib.error
 import urllib.request
 import winreg
 
-COMPANION_VERSION = "v4.0"
+COMPANION_VERSION = "v4.1"
 CACHE_SCHEMA_VERSION = "v3.0"
 MAX_CACHE_ENTRIES = 16
 DEFAULT_HTTP_PORT = 18924
@@ -1781,6 +1781,7 @@ _RESTART_EDGE_LOCK = threading.Lock()
 _LAST_RESTART_EDGE_TS = 0.0
 _DAEMON_PATCHED_COUNT_REF = [0]
 _DAEMON_GPU_STATE_REF: list[dict | None] = [None]
+_DAEMON_TRAY_REF: list = [None]
 _VDISP_CACHE_LOCK = threading.Lock()
 _VDISP_CACHE_TTL_SEC = 15.0
 _VDISP_CACHE_STATE: dict = {"ts": 0.0, "enabled_count": 0, "attached_desktop_outputs": 0}
@@ -2402,8 +2403,17 @@ def _prefs_file_path() -> str:
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "companion_prefs.json")
 
 
+_COMPANION_PREF_KEYS = (
+    "auto_enable_hdr",
+    "auto_restore_sdr",
+    "hotkey_enabled",
+    "desktop_notify_hdr",
+)
+
+
 def load_companion_prefs() -> dict:
     defaults = {
+        "auto_enable_hdr": False,
         "auto_restore_sdr": True,
         "hotkey_enabled": True,
         "desktop_notify_hdr": True,
@@ -2424,6 +2434,7 @@ def load_companion_prefs() -> dict:
 
 def save_companion_prefs(prefs: dict) -> bool:
     clean = {
+        "auto_enable_hdr": bool(prefs.get("auto_enable_hdr", False)),
         "auto_restore_sdr": bool(prefs.get("auto_restore_sdr", True)),
         "hotkey_enabled": bool(prefs.get("hotkey_enabled", True)),
         "desktop_notify_hdr": bool(prefs.get("desktop_notify_hdr", True)),
@@ -2494,6 +2505,7 @@ class HdrLeaseManager:
             self._prefs = load_companion_prefs()
         else:
             self._prefs = {
+                "auto_enable_hdr": False,
                 "auto_restore_sdr": True,
                 "hotkey_enabled": True,
                 "desktop_notify_hdr": True,
@@ -2515,7 +2527,7 @@ class HdrLeaseManager:
 
     def update_pref(self, key: str, val: bool) -> dict:
         with self._lock:
-            if key in ("auto_restore_sdr", "hotkey_enabled", "desktop_notify_hdr"):
+            if key in _COMPANION_PREF_KEYS:
                 self._prefs[key] = bool(val)
                 if self._persist_prefs:
                     save_companion_prefs(self._prefs)
@@ -2641,6 +2653,7 @@ class HdrLeaseManager:
             plats = sorted({s["platform"] for s in self._sessions.values()})
             return {
                 "active": bool(self._active),
+                "auto_enable_hdr": bool(self._prefs.get("auto_enable_hdr", False)),
                 "auto_restore_sdr": bool(self._prefs.get("auto_restore_sdr", True)),
                 "hotkey_enabled": bool(self._prefs.get("hotkey_enabled", True)),
                 "desktop_notify_hdr": bool(self._prefs.get("desktop_notify_hdr", True)),
@@ -2984,10 +2997,12 @@ class DesktopMediaWatcher:
     Non-intrusive desktop media player & Tencent/Quark SDR client observer (`0` VM handles, `< 1 ms` per 2.5s tick).
     """
 
-    def __init__(self, lease_mgr: HdrLeaseManager):
+    def __init__(self, lease_mgr: HdrLeaseManager, hdr_setter=None):
         self._lease_mgr = lease_mgr
+        self._hdr_setter = hdr_setter
         self._lock = threading.Lock()
         self._notified_keys: set[tuple[int, str]] = set()
+        self._auto_switched_keys: set[tuple[int, str]] = set()
         # Per-PID cache: pid -> {"pid", "exe", "cmdline", "last_fpath", "last_wtitle", "cached_hdr_info"}
         self._player_cache: dict[int, dict] = {}
         self._last_state: dict = {
@@ -3045,6 +3060,8 @@ class DesktopMediaWatcher:
         if not player_procs and not sdr_procs:
             if self._notified_keys:
                 self._notified_keys.clear()
+            if self._auto_switched_keys:
+                self._auto_switched_keys.clear()
             if self._player_cache:
                 self._player_cache.clear()
             idle_state = {
@@ -3063,6 +3080,8 @@ class DesktopMediaWatcher:
         live_watch_pids = live_player_pids | {p[0] for p in sdr_procs}
         if self._notified_keys:
             self._notified_keys = {k for k in self._notified_keys if k[0] in live_watch_pids}
+        if self._auto_switched_keys:
+            self._auto_switched_keys = {k for k in self._auto_switched_keys if k[0] in live_player_pids}
         for cached_pid in [k for k in self._player_cache if k not in live_player_pids]:
             self._player_cache.pop(cached_pid, None)
 
@@ -3150,16 +3169,47 @@ class DesktopMediaWatcher:
             if snap_lease["active"] and current_hdr_enabled and snap_lease["session_count"] == 0:
                 self._lease_mgr.sdr_override(platform=sdr_fg_name)
 
+        auto_hdr_triggered = False
         if best_player and best_player["is_hdr"]:
             nkey = (best_player["pid"], best_player["label"])
             prefs = self._lease_mgr.get_prefs()
-            if not current_hdr_enabled and nkey not in self._notified_keys:
-                self._notified_keys.add(nkey)
-                if notify_cb is not None and prefs.get("desktop_notify_hdr", True):
-                    notify_cb(
-                        f"檢測到本地 {best_player['hdr_format']} 片源播放",
-                        f"{best_player['label'][:48]}\n點擊此通知、雙擊托盤或按 Ctrl+Alt+H 開啟 HDR10（關閉播放器自動回 SDR）",
+            if not current_hdr_enabled:
+                if prefs.get("auto_enable_hdr", False) and nkey not in self._auto_switched_keys:
+                    self._auto_switched_keys.add(nkey)
+                    self._notified_keys.add(nkey)
+                    self._lease_mgr.acquire(
+                        session_id=f"app:pid:{best_player['pid']}",
+                        platform=best_player["exe"],
+                        pid=best_player["pid"],
                     )
+                    setter = (
+                        self._hdr_setter
+                        or getattr(self._lease_mgr, "_hdr_setter", None)
+                        or set_windows_hdr_state
+                    )
+                    try:
+                        hdr_res = setter(enable=True)
+                    except Exception as exc:
+                        hdr_res = {"ok": False, "error": str(exc)}
+                    if hdr_res.get("ok") and hdr_res.get("hdr_enabled", True):
+                        auto_hdr_triggered = True
+                        if notify_cb is not None and prefs.get("desktop_notify_hdr", True):
+                            notify_cb(
+                                "🤖 已為本地 HDR 原盤自動開啟 HDR10（關閉播放器自動還原 SDR）",
+                                f"{best_player['label'][:48]}",
+                            )
+                    else:
+                        self._lease_mgr.release(
+                            f"app:pid:{best_player['pid']}",
+                            reason="autopilot_hdr_unavailable",
+                        )
+                elif not prefs.get("auto_enable_hdr", False) and nkey not in self._notified_keys:
+                    self._notified_keys.add(nkey)
+                    if notify_cb is not None and prefs.get("desktop_notify_hdr", True):
+                        notify_cb(
+                            f"檢測到本地 {best_player['hdr_format']} 片源播放",
+                            f"{best_player['label'][:48]}\n點擊此通知、雙擊托盤或按 Ctrl+Alt+H 開啟 HDR10（關閉播放器自動回 SDR）",
+                        )
             elif current_hdr_enabled and self._lease_mgr.snapshot()["active"]:
                 self._lease_mgr.heartbeat(
                     session_id=f"app:pid:{best_player['pid']}",
@@ -3176,6 +3226,7 @@ class DesktopMediaWatcher:
             "is_hdr_media": bool(best_player["is_hdr"]) if best_player else False,
             "hdr_format": best_player["hdr_format"] if best_player else "SDR",
             "sdr_client_foreground": sdr_fg_name,
+            "auto_hdr_triggered": auto_hdr_triggered,
         }
         with self._lock:
             self._last_state = new_state
@@ -3241,6 +3292,7 @@ IDM_RUN_DOCTOR = 1009
 IDM_OPEN_CONTROL_CENTER = 1010
 IDM_OPEN_PROJECT_DIR = 1011
 IDM_QUIT_DAEMON = 1012
+IDM_PREF_AUTO_ENABLE = 1013
 
 WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
 
@@ -3589,8 +3641,9 @@ class CompanionSystemTray:
         else:
             key = "sdr"
 
+        auto_tag = "全自動HDR=開" if lease.get("auto_enable_hdr", False) else "一鍵HDR模式"
         mode_txt = "HDR10 (觀影租約·結束自動回SDR)" if (hdr_on and lease["active"]) else ("HDR10 (常駐)" if hdr_on else "原生 SDR")
-        tip = f"Netflix & 流媒體 4K HDR 守護 {COMPANION_VERSION}\n{mon}: {mode_txt}\n雙擊或 Ctrl+Alt+H 切換觀影 HDR"
+        tip = f"Netflix & 流媒體 4K HDR 守護 {COMPANION_VERSION} ({auto_tag})\n{mon}: {mode_txt}\n雙擊托盤一鍵切換觀影 HDR"
         return key, tip[:127]
 
     def _apply_hotkey_pref(self) -> None:
@@ -3731,6 +3784,12 @@ class CompanionSystemTray:
             user32.AppendMenuW(hmenu, MF_STRING, IDM_TOGGLE_MANUAL_HDR, "🔒 手動常駐切換 HDR10 / SDR (不綁定自動還原)")
             user32.AppendMenuW(
                 hmenu,
+                MF_STRING | (MF_CHECKED if prefs.get("auto_enable_hdr", False) else 0),
+                IDM_PREF_AUTO_ENABLE,
+                "🤖 可選：看 HDR 片全自動開啟 HDR (預設關閉·提供一鍵按鈕防閃黑)",
+            )
+            user32.AppendMenuW(
+                hmenu,
                 MF_STRING | (MF_CHECKED if prefs.get("auto_restore_sdr", True) else 0),
                 IDM_PREF_AUTO_RESTORE,
                 "觀影結束自動還原原生 SDR 桌面",
@@ -3796,6 +3855,10 @@ class CompanionSystemTray:
             self._toggle_lease_hdr_async()
         elif cmd == IDM_TOGGLE_MANUAL_HDR:
             self._toggle_manual_hdr_async()
+        elif cmd == IDM_PREF_AUTO_ENABLE:
+            cur = bool(self._lease_mgr.get_prefs().get("auto_enable_hdr", False))
+            self._lease_mgr.update_pref("auto_enable_hdr", not cur)
+            self.request_refresh()
         elif cmd == IDM_PREF_AUTO_RESTORE:
             cur = bool(self._lease_mgr.get_prefs().get("auto_restore_sdr", True))
             self._lease_mgr.update_pref("auto_restore_sdr", not cur)
@@ -3857,6 +3920,7 @@ class CompanionSystemTray:
             self._toggle_lease_hdr_async()
             return 0
         elif msg == WM_TRAY_REFRESH:
+            self._apply_hotkey_pref()
             self._add_or_modify_icon(force_add=False)
             return 0
         elif msg == WM_TRAY_BALLOON:
@@ -4251,7 +4315,7 @@ class CompanionLoopbackHttpHandler(BaseHTTPRequestHandler):
         origin_hdr = self._validate_security_gates(require_custom_header=True)
         if not origin_hdr:
             return
-        if path_clean not in ("/hdr", "/hdr/toggle", "/hdr/lease", "/restart-edge"):
+        if path_clean not in ("/hdr", "/hdr/toggle", "/hdr/lease", "/prefs", "/restart-edge"):
             self._send_json(404, {"ok": False, "error": "not_found"}, include_cors=True, cors_origin=origin_hdr)
             return
         raw_body, body_err = self._read_bounded_request_body(max_bytes=2048)
@@ -4269,6 +4333,36 @@ class CompanionLoopbackHttpHandler(BaseHTTPRequestHandler):
 
         lease_mgr: HdrLeaseManager = getattr(self.server, "lease_mgr", _GLOBAL_HDR_LEASE_MGR)
         hdr_setter = getattr(self.server, "hdr_setter", set_windows_hdr_state)
+
+        if path_clean == "/prefs":
+            src_prefs = req_json.get("prefs") if isinstance(req_json.get("prefs"), dict) else req_json
+            updates: dict[str, bool] = {}
+            for pk, pv in src_prefs.items():
+                if pk in _COMPANION_PREF_KEYS:
+                    if not isinstance(pv, bool):
+                        self._send_json(
+                            400,
+                            {"ok": False, "error": "pref_must_be_boolean", "key": pk},
+                            include_cors=True,
+                            cors_origin=origin_hdr,
+                        )
+                        return
+                    updates[pk] = pv
+            for pk, pv in updates.items():
+                lease_mgr.update_pref(pk, pv)
+            tray_ref = getattr(self.server, "tray_ui", _DAEMON_TRAY_REF[0])
+            if tray_ref is not None and updates:
+                try:
+                    tray_ref.request_refresh()
+                except Exception:
+                    pass
+            self._send_json(
+                200,
+                {"ok": True, "prefs": lease_mgr.get_prefs(), "hdr_lease": lease_mgr.snapshot()},
+                include_cors=True,
+                cors_origin=origin_hdr,
+            )
+            return
 
         if path_clean == "/hdr/lease":
             action = str(req_json.get("action") or "heartbeat").strip().lower()
@@ -4966,7 +5060,7 @@ def run_self_test(delay_ms: int = DEFAULT_DELAY_MS) -> int:
             res_tray_restored = lm_test.tick(current_hdr_enabled=True, now_mono=215.5)
             assert res_tray_restored is not None and mock_hdr_state[0] is False
 
-            # Path traversal (/userscripts/..) -> 404 & oversized payload (>2048B) -> 400
+            # Path traversal (/userscripts/..) -> 404, oversized payload (>2048B) -> 400, and POST /prefs -> 200
             st_trav, _, _ = _http_call("GET", "/userscripts/..", {})
             assert st_trav == 404, f"Expected 404 on /userscripts/.., got {st_trav}"
             st_big, _, _ = _http_call(
@@ -4976,6 +5070,45 @@ def run_self_test(delay_ms: int = DEFAULT_DELAY_MS) -> int:
                 b'{"pad":"' + (b"A" * 2200) + b'"}',
             )
             assert st_big == 400, f"Expected 400 on oversized POST >2048B, got {st_big}"
+            assert isinstance(status_obj["hdr_lease"].get("auto_enable_hdr"), bool), "auto_enable_hdr must be exposed on /status"
+            assert lm_test.get_prefs()["auto_enable_hdr"] is False, "Default auto_enable_hdr must be False (1-click opt-in)"
+            st_p_evil, _, _ = _http_call(
+                "POST",
+                "/prefs",
+                {"Origin": "https://evil.example", "X-Netflix-4K-Companion": "v4", "Content-Type": "application/json"},
+                b'{"auto_enable_hdr":true}',
+            )
+            assert st_p_evil == 403, f"Expected 403 on evil Origin POST /prefs, got {st_p_evil}"
+            st_p_bad, _, _ = _http_call(
+                "POST",
+                "/prefs",
+                {"Origin": ALLOWED_NETFLIX_ORIGIN, "X-Netflix-4K-Companion": "v4", "Content-Type": "application/json"},
+                b'{"auto_enable_hdr":"not_bool"}',
+            )
+            assert st_p_bad == 400, f"Expected 400 on non-boolean POST /prefs, got {st_p_bad}"
+            # Verify isolated POST /prefs round-trip on a non-persisting test lease manager
+            srv.lease_mgr = lm_test
+            st_p_on, _, raw_p_on = _http_call(
+                "POST",
+                "/prefs",
+                {"Origin": ALLOWED_NETFLIX_ORIGIN, "X-Netflix-4K-Companion": "v4", "Content-Type": "application/json"},
+                b'{"auto_enable_hdr":true}',
+            )
+            p_on_obj = json.loads(raw_p_on.decode("utf-8"))
+            assert (
+                st_p_on == 200
+                and p_on_obj["ok"] is True
+                and p_on_obj["prefs"]["auto_enable_hdr"] is True
+                and p_on_obj["hdr_lease"]["auto_enable_hdr"] is True
+            )
+            st_p_off, _, raw_p_off = _http_call(
+                "POST",
+                "/prefs",
+                {"Origin": ALLOWED_NETFLIX_ORIGIN, "X-Netflix-4K-Companion": "v4", "Content-Type": "application/json"},
+                b'{"auto_enable_hdr":false}',
+            )
+            assert st_p_off == 200 and json.loads(raw_p_off.decode("utf-8"))["hdr_lease"]["auto_enable_hdr"] is False
+            srv.lease_mgr = _GLOBAL_HDR_LEASE_MGR
 
             # GDI & USER handle leak gate: 100 _create_badge_hicon + DestroyIcon cycles -> exact 0 handle delta
             h_cur_proc = kernel32.GetCurrentProcess()
@@ -5323,6 +5456,9 @@ def run_daemon(
             http_port=http_port,
             stop_cb=stop_event.set,
         )
+        _DAEMON_TRAY_REF[0] = tray_ui
+        if http_srv is not None:
+            http_srv.tray_ui = tray_ui
         tray_ui.start()
 
     prio_now = int(kernel32.GetPriorityClass(kernel32.GetCurrentProcess()) or 0)
@@ -5451,11 +5587,13 @@ def run_daemon(
                     )
                     prim_hk = _select_primary_display_target(targets_hk)
                     cur_hdr_hk = bool(prim_hk and prim_hk["hdr_enabled"])
-                    _GLOBAL_DESKTOP_WATCHER.poll(
+                    dw_state = _GLOBAL_DESKTOP_WATCHER.poll(
                         desktop_proc_entries,
                         current_hdr_enabled=cur_hdr_hk,
                         notify_cb=(tray_ui.notify_balloon if tray_ui is not None else None),
                     )
+                    if dw_state.get("auto_hdr_triggered"):
+                        cur_hdr_hk = True
                     _GLOBAL_HDR_LEASE_MGR.tick(
                         current_hdr_enabled=cur_hdr_hk,
                         live_pids=all_live_pids,
@@ -5484,6 +5622,7 @@ def run_daemon(
     except KeyboardInterrupt:
         pass
     finally:
+        _DAEMON_TRAY_REF[0] = None
         if tray_ui is not None:
             tray_ui.stop()
         if http_srv is not None:

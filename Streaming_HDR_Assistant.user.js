@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Windows 10 Streaming 4K HDR & SDR-Protect Assistant
 // @namespace    https://github.com/HarryPD168/Netflix-4K-HDR-Fix
-// @version      1.0.1
-// @description  Cross-platform HDR10 / Dolby master detector, 1-Click zero-UAC HDR switch with automatic SDR desktop restore on exit, and 10-bit SDR washout protection for YouTube, Bilibili, Tencent Video (v.qq.com), and Quark Cloud Drive (pan.quark.cn)
+// @version      1.1.0
+// @description  Zero-shortcut Smart HDR10 / Dolby Autopilot, automatic SDR desktop restore on exit, zero-F5 seamless reload, and 10-bit SDR washout protection for YouTube, Bilibili, Tencent Video (v.qq.com), and Quark Cloud Drive (pan.quark.cn)
 // @match        https://www.youtube.com/*
 // @match        https://m.youtube.com/*
 // @match        https://www.bilibili.com/*
@@ -23,9 +23,9 @@
 
     const win = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
     if (win.__WIN10_STREAMING_HDR_ASSISTANT__) return;
-    win.__WIN10_STREAMING_HDR_ASSISTANT__ = "v1.0.1";
+    win.__WIN10_STREAMING_HDR_ASSISTANT__ = "v1.1.0";
 
-    const VERSION = "v1.0.1";
+    const VERSION = "v1.1.0";
     const COMPANION_API_BASE = "http://127.0.0.1:18924";
     const COMPANION_HEADER_NAME = "X-Netflix-4K-Companion";
     const COMPANION_HEADER_VALUE = "v3";
@@ -34,6 +34,8 @@
     const STORAGE_KEY_LEASE_ARMED = "shdr_lease_armed";
     const STORAGE_KEY_RELOAD_GUARD = "shdr_reload_guard_ts";
     const STORAGE_KEY_YT_AUTO_MAX = "shdr_yt_auto_max";
+    const STORAGE_KEY_AUTOPILOT_KEY = "shdr_autopilot_key";
+    const STORAGE_KEY_MANUAL_OVERRIDE_KEY = "shdr_manual_override_key";
 
     const STATUS_POLL_INTERVAL_MS = 4000;
     const LEASE_HEARTBEAT_INTERVAL_MS = 5000;
@@ -199,9 +201,13 @@
     let leaseArmed = safeSessionGet(STORAGE_KEY_LEASE_ARMED) === "1";
     let reloadingForHdrSwitch = false;
     let hdrSwitchInFlight = false;
+    let prefsUpdateInFlight = false;
     let leaseHeartbeatInFlight = false;
     let sdrOverrideInFlight = false;
     let pageUnloadReleaseSent = false;
+    let autopilotActedKeyMem = safeSessionGet(STORAGE_KEY_AUTOPILOT_KEY) || "";
+    let manualOverrideKeyMem = safeSessionGet(STORAGE_KEY_MANUAL_OVERRIDE_KEY) || "";
+    let lastMouseMoveCheckTs = 0;
 
     let companionOnline = false;
     let companionStatus = null;
@@ -262,6 +268,48 @@
     let pillFullAuto4kBtnEl = null;
     let pillActionsEl = null;
     let pillActionBtnEl = null;
+    let pillAutoHdrBtnEl = null;
+    let pillDetailsBtnEl = null;
+
+    function getAutopilotActedKey() {
+        const s = safeSessionGet(STORAGE_KEY_AUTOPILOT_KEY);
+        if (typeof s === "string") {
+            autopilotActedKeyMem = s;
+            return s;
+        }
+        return autopilotActedKeyMem;
+    }
+
+    function setAutopilotActedKey(key) {
+        const clean = String(key || "").trim();
+        autopilotActedKeyMem = clean;
+        if (clean) safeSessionSet(STORAGE_KEY_AUTOPILOT_KEY, clean);
+        else safeSessionRemove(STORAGE_KEY_AUTOPILOT_KEY);
+    }
+
+    function getManualOverrideKey() {
+        const s = safeSessionGet(STORAGE_KEY_MANUAL_OVERRIDE_KEY);
+        if (typeof s === "string") {
+            manualOverrideKeyMem = s;
+            return s;
+        }
+        return manualOverrideKeyMem;
+    }
+
+    function setManualOverrideKey(key) {
+        const clean = String(key || "").trim();
+        manualOverrideKeyMem = clean;
+        if (clean) safeSessionSet(STORAGE_KEY_MANUAL_OVERRIDE_KEY, clean);
+        else safeSessionRemove(STORAGE_KEY_MANUAL_OVERRIDE_KEY);
+    }
+
+    function isAutoEnableHdrPrefOn() {
+        return Boolean(
+            companionStatus &&
+                companionStatus.hdr_lease &&
+                companionStatus.hdr_lease.auto_enable_hdr === true
+        );
+    }
 
     function resetMediaState() {
         mediaState.contentRange = "unknown";
@@ -550,6 +598,7 @@
                 ) {
                     leaseArmed = true;
                 }
+                evaluateAutopilotHdrEnable();
                 evaluateSdrWashoutProtection();
                 syncHeartbeatLoop();
                 renderHud();
@@ -804,12 +853,104 @@
         }, 1500);
     }
 
-    // STRICT USER RULE: Only invoked by explicit user click on a 1-Click HDR/SDR HUD button
-    function performUserClickedHdrSwitch(wantEnable) {
+    function isAutopilotEligibleView() {
+        if (PLATFORM_ID === "youtube") {
+            const path = String((win.location && win.location.pathname) || "");
+            // Explicitly allow YouTube full-length `/watch` & `/live/`, and EXCLUDE `/shorts/`!
+            return path === "/watch" || path.startsWith("/watch/") || path.startsWith("/live/");
+        }
+        if (PLATFORM_ID === "bilibili") {
+            const host = String((win.location && win.location.hostname) || "").toLowerCase();
+            const path = String((win.location && win.location.pathname) || "");
+            if (host === "live.bilibili.com") return false;
+            return /^\/video\/(bv[0-9a-z]+|av\d+)/i.test(path) || path.startsWith("/bangumi/play/");
+        }
+        if (PLATFORM_ID === "quark") {
+            return isQuarkActiveView();
+        }
+        if (PLATFORM_ID === "tencent") {
+            return getTencentMediaKey() !== "";
+        }
+        return false;
+    }
+
+    function evaluateAutopilotHdrEnable() {
+        if (!isPlaybackSessionActive || hdrSwitchInFlight || reloadingForHdrSwitch) return false;
+        if (!isAutopilotEligibleView()) return false;
+        if (!companionOnline || !isDisplayHdrSupported() || !isAutoEnableHdrPrefOn()) return false;
+        if (!mediaState.metadataReady || mediaState.contentRange !== "hdr") return false;
+        if (isWindowsHdrActive()) return false;
+
+        const key = currentMediaKey || computeCurrentMediaKey();
+        if (!key) return false;
+
+        const prevActed = getAutopilotActedKey();
+        if (prevActed && prevActed !== key) {
+            setAutopilotActedKey("");
+        }
+        const prevManual = getManualOverrideKey();
+        if (prevManual && prevManual !== key) {
+            setManualOverrideKey("");
+        }
+        if (getAutopilotActedKey() === key || getManualOverrideKey() === key) {
+            return false;
+        }
+
+        setAutopilotActedKey(key);
+        showHudNotice("🤖 检测到 HDR 母带 · 正在全自动开启系统 HDR10（看完自动回 SDR）…", 4500);
+        performHdrSwitch(true, "autopilot");
+        return true;
+    }
+
+    function toggleAutoEnableHdrPref() {
+        const P = win.Promise || Promise;
+        if (prefsUpdateInFlight || !origFetch) return P.resolve(false);
+        const nextAuto = !isAutoEnableHdrPrefOn();
+        prefsUpdateInFlight = true;
+        renderHud();
+
+        return callCompanion("/prefs", "POST", { auto_enable_hdr: nextAuto }, 2500, false).then((res) => {
+            prefsUpdateInFlight = false;
+            if (res && res.ok) {
+                companionOnline = true;
+                if (!companionStatus) companionStatus = { ok: true, display: {} };
+                if (res.hdr_lease) {
+                    companionStatus.hdr_lease = res.hdr_lease;
+                } else {
+                    if (!companionStatus.hdr_lease) companionStatus.hdr_lease = {};
+                    companionStatus.hdr_lease.auto_enable_hdr = Boolean(
+                        res.prefs && typeof res.prefs.auto_enable_hdr === "boolean"
+                            ? res.prefs.auto_enable_hdr
+                            : nextAuto
+                    );
+                }
+                const finalAuto = isAutoEnableHdrPrefOn();
+                showHudNotice(
+                    finalAuto
+                        ? "🤖 已开启「全自动傻瓜 HDR 模式」(看 HDR 片自动开 · 看完自动回 SDR)"
+                        : "👆 已切换为「手动模式」(仅提示片源规格，点击按钮才切换 HDR)",
+                    4200
+                );
+                renderHud();
+                if (finalAuto) {
+                    evaluateAutopilotHdrEnable();
+                }
+                return true;
+            }
+            renderHud();
+            return false;
+        });
+    }
+
+    function performHdrSwitch(wantEnable, triggerSource) {
         const P = win.Promise || Promise;
         if (hdrSwitchInFlight || !origFetch) return P.resolve(false);
         const enableHdr = typeof wantEnable === "boolean" ? wantEnable : !isWindowsHdrActive();
         const shouldReloadAfterHdrOn = PLATFORM_ID !== "quark";
+        if (triggerSource === "manual") {
+            const key = currentMediaKey || computeCurrentMediaKey();
+            if (key) setManualOverrideKey(key);
+        }
         hdrSwitchInFlight = true;
         renderHud();
 
@@ -854,7 +995,12 @@
 
                     if (enableHdr) {
                         if (shouldReloadAfterHdrOn) {
-                            showHudNotice("✨ 已开启系统 HDR10 (退出自动回 SDR) · 正在续播拉取 HDR 母带…", 4000);
+                            showHudNotice(
+                                triggerSource === "autopilot"
+                                    ? "🤖 已全自动开启系统 HDR10（看完自动回 SDR）· 正在续播拉取 HDR 母带…"
+                                    : "✨ 已开启系统 HDR10 (退出自动回 SDR) · 正在续播拉取 HDR 母带…",
+                                4000
+                            );
                             renderHud();
                             win.setTimeout(() => {
                                 reloadPreservingPlaybackPosition();
@@ -862,7 +1008,12 @@
                         } else {
                             reloadingForHdrSwitch = false;
                             syncHeartbeatLoop();
-                            showHudNotice("✨ 已开启系统 HDR10 (关闭预览自动回 SDR)", 4000);
+                            showHudNotice(
+                                triggerSource === "autopilot"
+                                    ? "🤖 已全自动开启系统 HDR10 (关闭预览自动回 SDR)"
+                                    : "✨ 已开启系统 HDR10 (关闭预览自动回 SDR)",
+                                4000
+                            );
                             renderHud();
                             resumePausedVideos(pausedVids);
                         }
@@ -1197,6 +1348,7 @@
             mediaState.masterBadge = (mediaState.maxMasterRes || "高清") + " SDR";
         }
 
+        evaluateAutopilotHdrEnable();
         evaluateSdrWashoutProtection();
         syncHeartbeatLoop();
         renderHud();
@@ -1424,6 +1576,7 @@
                 : (mediaState.maxMasterRes || "高清") + " SDR";
         }
 
+        evaluateAutopilotHdrEnable();
         evaluateSdrWashoutProtection();
         syncHeartbeatLoop();
         renderHud();
@@ -1594,6 +1747,7 @@
             }
         }
 
+        evaluateAutopilotHdrEnable();
         evaluateSdrWashoutProtection();
         syncHeartbeatLoop();
         renderHud();
@@ -1740,6 +1894,7 @@
             }
         }
 
+        evaluateAutopilotHdrEnable();
         evaluateSdrWashoutProtection();
         syncHeartbeatLoop();
         renderHud();
@@ -1953,7 +2108,7 @@
             "max-width:min(86vw,540px);text-align:left;letter-spacing:0.2px;" +
             "box-shadow:0 4px 18px rgba(0,0,0,0.55);opacity:1;display:block;" +
             "transition:opacity 0.45s ease,border-color 0.25s ease;user-select:none;";
-        pillEl.title = "按 Alt+Q 切换「精简状态 / 完整流媒体诊断 / 完全隐藏」";
+        pillEl.title = "点击胶囊按钮切换自动 HDR / 详情 · 鼠标移至右上角自动唤醒";
 
         pillEl.addEventListener("mouseenter", () => {
             hudHovering = true;
@@ -1997,7 +2152,7 @@
         pillFullHdrBtnEl.addEventListener("click", (ev) => {
             ev.preventDefault();
             ev.stopPropagation();
-            performUserClickedHdrSwitch(!isWindowsHdrActive());
+            performHdrSwitch(!isWindowsHdrActive(), "manual");
         });
         pillFullControlsEl.appendChild(pillFullHdrBtnEl);
 
@@ -2028,14 +2183,28 @@
         pillActionsEl = doc.createElement("div");
         pillActionsEl.id = "shdr-assistant-actions";
         pillActionsEl.style.cssText =
-            "display:none;align-items:center;gap:6px;margin-top:6px;padding-top:5px;" +
+            "display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px;padding-top:5px;" +
             "border-top:1px solid rgba(255,255,255,0.14);";
+
+        pillAutoHdrBtnEl = doc.createElement("button");
+        pillAutoHdrBtnEl.id = "shdr-assistant-autopilot-btn";
+        pillAutoHdrBtnEl.type = "button";
+        pillAutoHdrBtnEl.style.cssText =
+            "display:none;cursor:pointer;padding:2px 9px;border-radius:5px;" +
+            'font:600 11.5px/1.35 system-ui,"Microsoft YaHei UI",sans-serif;' +
+            "border:1px solid rgba(0,255,157,0.55);background:rgba(0,255,157,0.15);color:#d8fff0;";
+        pillAutoHdrBtnEl.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            toggleAutoEnableHdrPref();
+        });
+        pillActionsEl.appendChild(pillAutoHdrBtnEl);
 
         pillActionBtnEl = doc.createElement("button");
         pillActionBtnEl.id = "shdr-assistant-action-btn";
         pillActionBtnEl.type = "button";
         pillActionBtnEl.style.cssText =
-            "cursor:pointer;padding:3px 10px;border-radius:5px;" +
+            "cursor:pointer;padding:2px 10px;border-radius:5px;" +
             'font:700 11.5px/1.35 system-ui,"Microsoft YaHei UI",sans-serif;' +
             "border:1px solid #ffd166;background:rgba(245,176,65,0.24);color:#fff3bf;";
         pillActionBtnEl.addEventListener("click", (ev) => {
@@ -2043,14 +2212,32 @@
             ev.stopPropagation();
             const hdrDisp = isWindowsHdrActive();
             if (mediaState.contentRange === "hdr" && !hdrDisp) {
-                performUserClickedHdrSwitch(true);
+                performHdrSwitch(true, "manual");
             } else if (mediaState.contentRange === "sdr" && hdrDisp) {
-                performUserClickedHdrSwitch(false);
+                performHdrSwitch(false, "manual");
             } else {
-                performUserClickedHdrSwitch(!hdrDisp);
+                performHdrSwitch(!hdrDisp, "manual");
             }
         });
         pillActionsEl.appendChild(pillActionBtnEl);
+
+        pillDetailsBtnEl = doc.createElement("button");
+        pillDetailsBtnEl.id = "shdr-assistant-details-btn";
+        pillDetailsBtnEl.type = "button";
+        pillDetailsBtnEl.style.cssText =
+            "display:inline-block;cursor:pointer;padding:2px 9px;border-radius:5px;" +
+            'font:600 11.5px/1.35 system-ui,"Microsoft YaHei UI",sans-serif;' +
+            "border:1px solid rgba(255,255,255,0.28);background:rgba(255,255,255,0.10);color:#e9ecef;";
+        pillDetailsBtnEl.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            hudMode = hudMode === "full" ? "compact" : "full";
+            renderHud();
+            if (hudMode === "compact") {
+                revealHudPill();
+            }
+        });
+        pillActionsEl.appendChild(pillDetailsBtnEl);
 
         pillEl.appendChild(pillCompactEl);
         pillEl.appendChild(pillHintEl);
@@ -2251,19 +2438,50 @@
             pillHintEl.style.display = "none";
         }
 
-        // Contextual 1-Click Mismatch Action Button (shown in Compact & Full when mismatch exists & Companion online)
-        const showMismatchBtn = Boolean(companionOnline && isDisplayHdrSupported() && (mismatch !== "none" || hdrSwitchInFlight));
-        if (showMismatchBtn && hudMode === "compact") {
-            pillActionsEl.style.display = "flex";
+        // Mouse-Driven Capsule Action Pills (`🤖 自动 HDR: 开/关`, `⚡ 切 HDR/SDR`, `📊 详情/收起`)
+        const showHdrControls = Boolean(companionOnline && isDisplayHdrSupported());
+        pillActionsEl.style.display = "flex";
+        if (pillAutoHdrBtnEl) {
+            if (showHdrControls) {
+                const autoOn = isAutoEnableHdrPrefOn();
+                pillAutoHdrBtnEl.style.display = "inline-block";
+                pillAutoHdrBtnEl.textContent = prefsUpdateInFlight
+                    ? "⏳ 保存中…"
+                    : autoOn
+                      ? "🤖 自动 HDR: 开"
+                      : "👆 自动 HDR: 关";
+                pillAutoHdrBtnEl.style.border = autoOn
+                    ? "1px solid rgba(0,255,157,0.55)"
+                    : "1px solid rgba(255,255,255,0.25)";
+                pillAutoHdrBtnEl.style.background = autoOn
+                    ? "rgba(0,255,157,0.15)"
+                    : "rgba(255,255,255,0.08)";
+                pillAutoHdrBtnEl.style.color = autoOn ? "#d8fff0" : "#ced4da";
+            } else {
+                pillAutoHdrBtnEl.style.display = "none";
+            }
+        }
+        if (showHdrControls) {
+            pillActionBtnEl.style.display = "inline-block";
             if (hdrSwitchInFlight) {
-                pillActionBtnEl.textContent = "⏳ 正在安全切换显示器 HDR/SDR 状态…";
+                pillActionBtnEl.textContent = "⏳ 正在安全切换 HDR/SDR…";
             } else if (mismatch === "need_hdr") {
                 pillActionBtnEl.textContent = "⚡ 一键开启系统 HDR (退出自动回 SDR)";
+            } else if (mismatch === "need_sdr") {
+                pillActionBtnEl.textContent = "⚡ 一键切回原生 SDR (防暗部发灰)";
             } else {
-                pillActionBtnEl.textContent = "⚡ 当前为 SDR 片源 · 一键切回原生 SDR (防暗部发灰)";
+                pillActionBtnEl.textContent = isWindowsHdrActive() ? "⚡ 切 SDR" : "⚡ 切 HDR";
             }
+            const hi = mismatch !== "none" || hdrSwitchInFlight;
+            pillActionBtnEl.style.border = hi ? "1px solid #ffd166" : "1px solid rgba(255,255,255,0.28)";
+            pillActionBtnEl.style.background = hi ? "rgba(245,176,65,0.24)" : "rgba(255,255,255,0.10)";
+            pillActionBtnEl.style.color = hi ? "#fff3bf" : "#f1f3f5";
         } else {
-            pillActionsEl.style.display = "none";
+            pillActionBtnEl.style.display = "none";
+        }
+        if (pillDetailsBtnEl) {
+            pillDetailsBtnEl.style.display = "inline-block";
+            pillDetailsBtnEl.textContent = hudMode === "full" ? "📊 收起" : "📊 详情";
         }
 
         // Full Diagnostics Panel (`Alt + Q`)
@@ -2325,9 +2543,12 @@
     // Hover-to-Reveal Top-Right Corner & Keyboard Shortcut (`Alt + Q`)
     // -------------------------------------------------------------------------
     function onWindowMouseMove(ev) {
-        if (!isPlaybackSessionActive || hudMode !== "compact" || !pillEl || !ev) return;
+        if (!isPlaybackSessionActive || hudMode === "hidden" || !pillEl || !ev) return;
+        const now = nowMs();
+        if (now - lastMouseMoveCheckTs < 200) return;
+        lastMouseMoveCheckTs = now;
         const vw = Number(win.innerWidth) || 1920;
-        const inTopRightZone = ev.clientY >= 0 && ev.clientY <= 92 && vw - ev.clientX <= 380;
+        const inTopRightZone = ev.clientY >= 0 && ev.clientY <= 160 && vw - ev.clientX <= 440;
         if (inTopRightZone && pillEl.style.opacity === "0") {
             revealHudPill();
         }
@@ -2409,11 +2630,23 @@
             // SPA video-to-video transition (e.g. YouTube /watch?v=A -> /watch?v=B or Bilibili BV1 -> BV2)
             currentMediaKey = nextKey;
             currentMediaKeyEnteredTs = nowMs();
+            if (getAutopilotActedKey() && getAutopilotActedKey() !== nextKey) {
+                setAutopilotActedKey("");
+            }
+            if (getManualOverrideKey() && getManualOverrideKey() !== nextKey) {
+                setManualOverrideKey("");
+            }
             resetMediaState();
             lastHudStateSignature = "";
         } else if (nextKey && !currentMediaKey) {
             currentMediaKey = nextKey;
             currentMediaKeyEnteredTs = nowMs();
+            if (getAutopilotActedKey() && getAutopilotActedKey() !== nextKey) {
+                setAutopilotActedKey("");
+            }
+            if (getManualOverrideKey() && getManualOverrideKey() !== nextKey) {
+                setManualOverrideKey("");
+            }
         }
 
         if (PLATFORM_ID === "youtube") refreshYoutubeState();
@@ -2482,6 +2715,8 @@
 
         currentMediaKey = "";
         currentMediaKeyEnteredTs = 0;
+        setAutopilotActedKey("");
+        setManualOverrideKey("");
         resetMediaState();
     }
 
@@ -2639,16 +2874,36 @@
             }
         }
 
-        // React to live `Win + Alt + B` physical HDR toggles via `(dynamic-range: high)` media query change
+        // React to live external `Win + Alt + B` / Tray physical HDR toggles via `(dynamic-range: high)` media query change
         try {
             if (win.matchMedia) {
                 const mq = win.matchMedia("(dynamic-range: high)");
                 if (mq && typeof mq.addEventListener === "function") {
                     mq.addEventListener("change", () => {
-                        if (isPlaybackSessionActive) {
-                            probeCompanionStatus(true);
-                            renderHud();
+                        const from1Click = localHdrOverride !== null && nowMs() <= localHdrOverrideUntil;
+                        localHdrOverride = null;
+                        if (!from1Click && companionStatus && companionStatus.display) {
+                            companionStatus.display.hdr_enabled = isBrowserDynamicRangeHigh();
                         }
+                        if (!isPlaybackSessionActive) return;
+                        if (
+                            !from1Click &&
+                            !hdrSwitchInFlight &&
+                            !reloadingForHdrSwitch &&
+                            (PLATFORM_ID === "youtube" || PLATFORM_ID === "bilibili") &&
+                            isAutopilotEligibleView()
+                        ) {
+                            const key = currentMediaKey || computeCurrentMediaKey();
+                            if (key) setManualOverrideKey(key);
+                            reloadingForHdrSwitch = true;
+                            showHudNotice("✨ 检测到系统 HDR 切换 · 正在自动续播刷新匹配最佳画质流…", 4000);
+                            pauseActiveVideosBriefly(120).then(() => {
+                                reloadPreservingPlaybackPosition();
+                            });
+                            return;
+                        }
+                        probeCompanionStatus(true);
+                        renderHud();
                     });
                 }
             }

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Netflix & Cross-Platform Streaming 4K HDR Suite — 12-Gate Automated Verification & Benchmark Suite v4.0
+Netflix & Cross-Platform Streaming 4K HDR Suite — 12-Gate Automated Verification & Benchmark Suite v4.1
 =======================================================================================================
 Comprehensive, deterministic, fast (< 6s), zero-monitor-flicker quality, security, stress, resource-leak,
 and performance verification suite covering:
@@ -436,15 +436,15 @@ def gate_03_pe64_shifted_caves_isolation_and_cache_bench() -> dict:
     target_dll = dlls[0]
     companion.get_or_resolve_msedge_profile(target_dll, use_cache=True, force_rescan=False)
 
-    # Benchmark L2 disk hit (10 iterations clearing _PROFILE_MEM_CACHE before each lookup)
+    # Benchmark L2 disk hit (11 iterations clearing _PROFILE_MEM_CACHE before each lookup; median filters single AV/OS jitter)
     l2_samples: list[float] = []
-    for _ in range(10):
+    for _ in range(11):
         companion._PROFILE_MEM_CACHE.clear()
         t_l2 = time.perf_counter()
         prof_l2 = companion.get_or_resolve_msedge_profile(target_dll, use_cache=True, force_rescan=False)
         l2_samples.append((time.perf_counter() - t_l2) * 1000.0)
         assert prof_l2["cache_status"] == "L2_DISK_HIT"
-    l2_avg_ms = sum(l2_samples) / len(l2_samples)
+    l2_avg_ms = sorted(l2_samples)[len(l2_samples) // 2]
 
     # Benchmark L1 RAM hit (200 iterations)
     t_l1 = time.perf_counter()
@@ -490,7 +490,13 @@ def gate_04_multithreaded_http_security_and_fuzz_stress() -> dict:
             "elapsed_ms": 0.05,
         }
 
-    lm = companion.HdrLeaseManager(hdr_setter=_mock_hdr_setter)
+    tmp_prefs_dir = tempfile.mkdtemp(prefix="nf4k_prefs_gate4_")
+    orig_prefs_path_fn = companion._prefs_file_path
+    companion._prefs_file_path = lambda: os.path.join(tmp_prefs_dir, "companion_prefs.json")
+
+    lm = companion.HdrLeaseManager(hdr_setter=_mock_hdr_setter, persist_prefs=True)
+    assert lm.get_prefs().get("auto_enable_hdr") is False, "Default auto_enable_hdr must be False (zero surprise SDR->HDR blackout)"
+    assert lm.snapshot().get("auto_enable_hdr") is False, "HdrLeaseManager.snapshot() must expose default auto_enable_hdr=False"
     lm._prefs["auto_restore_sdr"] = True
 
     srv = companion.start_loopback_http_server(0, lease_mgr=lm, hdr_setter=_mock_hdr_setter)
@@ -614,6 +620,51 @@ def gate_04_multithreaded_http_security_and_fuzz_stress() -> dict:
         ):
             st_400, _, _ = _raw_http("POST", "/hdr", auth_hdrs, bad_payload)
             assert st_400 == 400, f"Malformed/oversized payload did not return 400: {st_400}"
+
+        # POST /prefs security + persistence + auto_enable_hdr toggle verification
+        st_pr_evil, _, _ = _raw_http(
+            "POST",
+            "/prefs",
+            {"Origin": "https://evil.example", "X-Netflix-4K-Companion": "v3", "Content-Type": "application/json"},
+            b'{"auto_enable_hdr":false}',
+        )
+        assert st_pr_evil == 403, f"Evil Origin on POST /prefs was not blocked: {st_pr_evil}"
+        st_pr_nohdr, _, _ = _raw_http(
+            "POST",
+            "/prefs",
+            {"Origin": "https://www.netflix.com", "Content-Type": "application/json"},
+            b'{"auto_enable_hdr":false}',
+        )
+        assert st_pr_nohdr == 403, f"Missing custom header on POST /prefs was not blocked: {st_pr_nohdr}"
+        st_pr_badjson, _, _ = _raw_http("POST", "/prefs", auth_hdrs, b"{bad_json")
+        assert st_pr_badjson == 400, f"Malformed JSON on POST /prefs did not return 400: {st_pr_badjson}"
+
+        yt_hdrs = {
+            "Origin": "https://www.youtube.com",
+            "X-Netflix-4K-Companion": "v3",
+            "Content-Type": "application/json",
+        }
+        st_pr_on, _, raw_pr_on = _raw_http(
+            "POST", "/prefs", yt_hdrs, b'{"auto_enable_hdr":true,"auto_restore_sdr":true}'
+        )
+        obj_pr_on = json.loads(raw_pr_on.decode("utf-8"))
+        assert (
+            st_pr_on == 200
+            and obj_pr_on.get("ok") is True
+            and obj_pr_on["prefs"]["auto_enable_hdr"] is True
+            and obj_pr_on["hdr_lease"]["auto_enable_hdr"] is True
+            and companion.load_companion_prefs()["auto_enable_hdr"] is True
+        ), f"POST /prefs enable auto_enable_hdr failed: {st_pr_on} {obj_pr_on}"
+
+        st_pr_off, _, raw_pr_off = _raw_http("POST", "/prefs", auth_hdrs, b'{"auto_enable_hdr":false}')
+        obj_pr_off = json.loads(raw_pr_off.decode("utf-8"))
+        assert (
+            st_pr_off == 200
+            and obj_pr_off.get("ok") is True
+            and obj_pr_off["prefs"]["auto_enable_hdr"] is False
+            and obj_pr_off["hdr_lease"]["auto_enable_hdr"] is False
+            and companion.load_companion_prefs()["auto_enable_hdr"] is False
+        ), f"POST /prefs disable auto_enable_hdr failed: {st_pr_off} {obj_pr_off}"
 
         # Path traversal & cross-origin `/userscripts/` protection
         for trav_path in (
@@ -770,6 +821,8 @@ def gate_04_multithreaded_http_security_and_fuzz_stress() -> dict:
     finally:
         srv.shutdown()
         srv.server_close()
+        companion._prefs_file_path = orig_prefs_path_fn
+        shutil.rmtree(tmp_prefs_dir, ignore_errors=True)
 
     dt_ms = (time.perf_counter() - t0) * 1000.0
     print(
@@ -784,10 +837,11 @@ def gate_04_multithreaded_http_security_and_fuzz_stress() -> dict:
 # ---------------------------------------------------------------------------
 def gate_05_exhaustive_hdr_lease_state_machine() -> dict:
     t0 = time.perf_counter()
-    print(f"[Gate  5/{TOTAL_GATES}] Running Exhaustive HdrLeaseManager 8-Scenario State-Machine Matrix...")
+    print(f"[Gate  5/{TOTAL_GATES}] Running Exhaustive HdrLeaseManager & Desktop Autopilot 9-Scenario Matrix...")
 
     tmp_dir = tempfile.mkdtemp(prefix="nf4k_prefs_gate5_")
     orig_prefs_path_fn = companion._prefs_file_path
+    orig_companion_hdr_setter = companion.set_windows_hdr_state
     companion._prefs_file_path = lambda: os.path.join(tmp_dir, "companion_prefs.json")
     buf_out = io.StringIO()
     orig_stdout = sys.stdout
@@ -802,6 +856,8 @@ def gate_05_exhaustive_hdr_lease_state_machine() -> dict:
                 mock_hdr[0] = bool(enable)
             transitions.append(("setter", mock_hdr[0]))
             return {"ok": True, "changed": True, "hdr_enabled": mock_hdr[0]}
+
+        companion.set_windows_hdr_state = _setter
 
         lm = companion.HdrLeaseManager(
             hdr_setter=_setter,
@@ -893,14 +949,67 @@ def gate_05_exhaustive_hdr_lease_state_machine() -> dict:
         if res_re is None:
             res_re = lm.tick(current_hdr_enabled=True, now_mono=1770.0)
         assert res_re is not None and mock_hdr[0] is False
+
+        # 9) DesktopMediaWatcher: default `auto_enable_hdr=False` never auto-switches HDR on SDR screen (prompts only),
+        #    while opt-in `auto_enable_hdr=True` performs single-fire HDR auto-enable + manual override respect + close auto-restore
+        lm_fresh = companion.HdrLeaseManager(hdr_setter=_setter)
+        assert lm_fresh.get_prefs().get("auto_enable_hdr") is False, "Fresh HdrLeaseManager must default auto_enable_hdr to False"
+        watcher_def = companion.DesktopMediaWatcher(lm_fresh, hdr_setter=_setter)
+        watcher_def._collect_visible_titles_for_pids = (
+            lambda pids: {77700: "Dune.Part.Two.2024.2160p.HDR10.HEVC.mkv - mpv"} if 77700 in pids else {}
+        )
+        def_balloons: list[tuple[str, str]] = []
+        mock_hdr[0] = False
+        transitions.clear()
+        watcher_def.poll([(77700, "mpv.exe")], current_hdr_enabled=False, notify_cb=lambda t, b: def_balloons.append((t, b)))
+        assert mock_hdr[0] is False and len(transitions) == 0, "Default auto_enable_hdr=False MUST NOT auto-switch SDR screen to HDR"
+        assert len(def_balloons) == 1, "Default auto_enable_hdr=False should emit 1 non-intrusive HDR prompt notification"
+
+        lm.clear_all()
+        lm.update_pref("auto_enable_hdr", True)
+        lm.update_pref("auto_restore_sdr", True)
+        assert lm.get_prefs().get("auto_enable_hdr") is True
+
+        watcher = companion.DesktopMediaWatcher(lm)
+        if hasattr(watcher, "_hdr_setter"):
+            watcher._hdr_setter = _setter
+        watcher._collect_visible_titles_for_pids = (
+            lambda pids: {77701: "Oppenheimer.2023.2160p.UHD.BluRay.HDR10.HEVC.mkv - mpv"}
+            if 77701 in pids
+            else {}
+        )
+        balloons: list[tuple[str, str]] = []
+        mock_hdr[0] = False
+        transitions.clear()
+
+        # Poll #1 on SDR desktop with local HDR10 movie -> Autopilot turns ON HDR & binds PID 77701 lease!
+        st_auto1 = watcher.poll([(77701, "mpv.exe")], current_hdr_enabled=False, notify_cb=lambda t, b: balloons.append((t, b)))
+        assert st_auto1["is_hdr_media"] is True and st_auto1["hdr_format"] == "HDR10"
+        assert mock_hdr[0] is True, "DesktopMediaWatcher Autopilot did not auto-enable HDR10 for local HDR movie"
+        assert lm.snapshot()["active"] is True and lm.snapshot()["session_count"] == 1
+        assert len(transitions) == 1 and len(balloons) == 1
+
+        # If user manually switches display back to SDR mid-movie, Autopilot MUST NOT fight them on Poll #2 (single-fire!)
+        mock_hdr[0] = False
+        watcher.poll([(77701, "mpv.exe")], current_hdr_enabled=False, notify_cb=lambda t, b: balloons.append((t, b)))
+        assert mock_hdr[0] is False and len(transitions) == 1, "DesktopMediaWatcher Autopilot must fire at most once per (pid, media)"
+
+        # When movie ends and player PID 77701 exits -> restores SDR after 2.5s player_closed grace!
+        mock_hdr[0] = True
+        t_close = time.monotonic()
+        watcher.poll([], current_hdr_enabled=True)
+        assert lm.tick(current_hdr_enabled=True, live_pids={4}, now_mono=t_close + 0.5) is None
+        assert lm.tick(current_hdr_enabled=True, live_pids={4}, now_mono=t_close + 3.5) is not None
+        assert mock_hdr[0] is False and lm.snapshot()["active"] is False
     finally:
         sys.stdout = orig_stdout
+        companion.set_windows_hdr_state = orig_companion_hdr_setter
         companion._prefs_file_path = orig_prefs_path_fn
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
     dt_ms = (time.perf_counter() - t0) * 1000.0
-    print(f"  [PASS] All 8 HdrLeaseManager state-machine scenarios verified deterministically ({dt_ms:.1f} ms).")
-    return {"scenarios_verified": 8, "elapsed_ms": round(dt_ms, 2)}
+    print(f"  [PASS] All 9 HdrLeaseManager & Desktop Autopilot scenarios verified deterministically ({dt_ms:.1f} ms).")
+    return {"scenarios_verified": 9, "elapsed_ms": round(dt_ms, 2)}
 
 
 # ---------------------------------------------------------------------------
@@ -1173,43 +1282,50 @@ def gate_08_virtual_display_pci_hardlock_and_pnputil_guard() -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Gate 9 & Gate 10 — Headless Node.js `vm` Userscript Functional & Performance Gates
+# Gate 9, Gate 10 & Gate 12 — Headless Node.js `vm` Userscript Functional & Performance Gates
 # ---------------------------------------------------------------------------
-def _run_node_js_harness(gate_num: int) -> dict:
-    node_exe = shutil.which("node")
-    assert node_exe, "Node.js (`node`) is required on PATH for headless `vm` userscript verification gates"
-    harness_js = os.path.join(TESTS_DIR, "js_harness_runner.js")
-    assert os.path.isfile(harness_js), f"Missing {harness_js}"
+_JS_HARNESS_CACHE: dict[str, dict] | None = None
 
-    res = subprocess.run(
-        [node_exe, harness_js, f"--gate={gate_num}", "--json"],
-        cwd=PROJECT_ROOT,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=15.0,
-    )
-    assert res.returncode == 0, (
-        f"js_harness_runner.js --gate={gate_num} failed (rc={res.returncode}):\n"
-        f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
-    )
-    payload = json.loads((res.stdout or "").strip().splitlines()[-1])
-    assert payload.get("ok") is True
-    return payload["results"][f"gate{gate_num}"]
+
+def _run_node_js_harness(gate_num: int) -> dict:
+    global _JS_HARNESS_CACHE
+    if _JS_HARNESS_CACHE is None:
+        node_exe = shutil.which("node")
+        assert node_exe, "Node.js (`node`) is required on PATH for headless `vm` userscript verification gates"
+        harness_js = os.path.join(TESTS_DIR, "js_harness_runner.js")
+        assert os.path.isfile(harness_js), f"Missing {harness_js}"
+
+        res = subprocess.run(
+            [node_exe, harness_js, "--gate=all", "--json"],
+            cwd=PROJECT_ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20.0,
+        )
+        assert res.returncode == 0, (
+            f"js_harness_runner.js --gate=all failed (rc={res.returncode}):\n"
+            f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+        )
+        payload = json.loads((res.stdout or "").strip().splitlines()[-1])
+        assert payload.get("ok") is True
+        _JS_HARNESS_CACHE = payload["results"]
+    return _JS_HARNESS_CACHE[f"gate{gate_num}"]
 
 
 def gate_09_netflix_userscript_vm_and_bench() -> dict:
     t0 = time.perf_counter()
-    print(f"[Gate  9/{TOTAL_GATES}] Running Headless Node.js `vm` Functional & Benchmark Gate for Netflix_Win10_4K_HDR_Fix.user.js...")
+    print(f"[Gate  9/{TOTAL_GATES}] Running Headless Node.js `vm` Autopilot & Benchmark Gate for Netflix_Win10_4K_HDR_Fix.user.js...")
     nf_js = os.path.join(PROJECT_ROOT, "Netflix_Win10_4K_HDR_Fix.user.js")
     assert os.path.isfile(nf_js), f"Missing {nf_js}"
 
     res = _run_node_js_harness(9)
+    assert res["version"] == "v3.1.0", f"Expected Netflix userscript v3.1.0, got {res.get('version')}"
     assert res["json_parse_2000_ms"] < 30.0
     dt_ms = (time.perf_counter() - t0) * 1000.0
     print(
-        f"  [PASS] Singleton + storage migration + v2.7 DOM eviction + HDR lease lifecycle OK | "
+        f"  [PASS] v3.1.0 Autopilot + force_sdr purge + zero-F5 reload + mouse pills + lease lifecycle OK | "
         f"2,000 JSON.parse={res['json_parse_2000_ms']:.2f} ms (<30 ms) ({dt_ms:.0f} ms)."
     )
     return {**res, "gate_wall_ms": round(dt_ms, 2)}
@@ -1217,17 +1333,18 @@ def gate_09_netflix_userscript_vm_and_bench() -> dict:
 
 def gate_10_streaming_assistant_vm_and_bench() -> dict:
     t0 = time.perf_counter()
-    print(f"[Gate 10/{TOTAL_GATES}] Running Headless Node.js `vm` Functional & Benchmark Gate for Streaming_HDR_Assistant.user.js...")
+    print(f"[Gate 10/{TOTAL_GATES}] Running Headless Node.js `vm` Autopilot & Benchmark Gate for Streaming_HDR_Assistant.user.js...")
     as_js = os.path.join(PROJECT_ROOT, "Streaming_HDR_Assistant.user.js")
     assert os.path.isfile(as_js), f"Missing {as_js}"
 
     res = _run_node_js_harness(10)
+    assert res["version"] == "v1.1.0", f"Expected Streaming Assistant v1.1.0, got {res.get('version')}"
     assert res["segment_response_clones"] == 0
     assert res["segment_fetch_2000_ms"] < 25.0
     assert res["tencent_sdr_override_calls"] == 1
     dt_ms = (time.perf_counter() - t0) * 1000.0
     print(
-        f"  [PASS] YouTube SMPTEST2084/t=95s + Bilibili 125/126/Atmos/SPA + Tencent sdr_override(1) + Quark modal OK | "
+        f"  [PASS] v1.1.0 YT Autopilot(t=95s) + Shorts exclusion + mouse pills + Bili/Tencent/Quark OK | "
         f"2,000 segment fetch={res['segment_fetch_2000_ms']:.2f} ms (<25 ms, 0 clones) ({dt_ms:.0f} ms)."
     )
     return {**res, "gate_wall_ms": round(dt_ms, 2)}
@@ -1268,7 +1385,7 @@ def gate_12_slow_cdn_4k_startup_chaos() -> dict:
     t0 = time.perf_counter()
     print(f"[Gate 12/{TOTAL_GATES}] Running Slow-CDN >3.5s 4K Startup Chaos & Preroll-Stage Orphan Eviction Gate...")
     res = _run_node_js_harness(12)
-    assert res["version"] == "v3.0.2", f"Expected Netflix userscript v3.0.2, got {res.get('version')}"
+    assert res["version"] == "v3.1.0", f"Expected Netflix userscript v3.1.0, got {res.get('version')}"
     assert res["connected_at_3600ms"] is True
     assert res["connected_at_6500ms_gate_moof"] is True
     assert res["connected_at_7200ms_akira_adopt"] is True
@@ -1289,7 +1406,7 @@ def gate_12_slow_cdn_4k_startup_chaos() -> dict:
 def main() -> int:
     t0 = time.perf_counter()
     print("==============================================================================")
-    print("  Netflix & Streaming 4K HDR Suite v4.0 — 12-Gate Quality, Security & Perf Suite")
+    print("  Netflix & Streaming 4K HDR Suite v4.1 — 12-Gate Quality, Security & Perf Suite")
     print("==============================================================================")
     files = iter_tracked_project_files()
 

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Netflix Windows 10 PlayReady 4K HDR Fix
 // @namespace    https://github.com/HarryPD168/Netflix-4K-HDR-Fix
-// @version      3.0.2
-// @description  Root-cause verified PlayReady SL3000 4K UHD HEVC Main10 + HDR10 + Dolby Atmos 768k / 5.1 HQ fix for Windows 10 + Microsoft Edge (Zero-GPU-Crash HDR/SDR Switch + Auto-Restore SDR Lease + 1-Click PWA GPU Recovery + Multi-Episode Singleton SL3000 Reuse + O(1) Zero-Reflow DOM + Companion Watchdog + Rational-DPR 4px Lattice)
+// @version      3.1.0
+// @description  Root-cause verified PlayReady SL3000 4K UHD HEVC Main10 + HDR10 + Dolby Atmos 768k / 5.1 HQ fix for Windows 10 + Microsoft Edge (Zero-Shortcut Smart HDR Autopilot + Auto-Restore SDR Lease + Zero-F5 Seamless Reload + 1-Click PWA GPU Recovery + Multi-Episode Singleton SL3000 Reuse + O(1) Zero-Reflow DOM + Rational-DPR 4px Lattice)
 // @updateURL    http://127.0.0.1:18924/userscripts/Netflix_Win10_4K_HDR_Fix.user.js
 // @downloadURL  http://127.0.0.1:18924/userscripts/Netflix_Win10_4K_HDR_Fix.user.js
 // @match        https://www.netflix.com/*
@@ -16,9 +16,9 @@
     "use strict";
     const win = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
     if (win.__NF4K_SL3000_ACTIVE__) return;
-    win.__NF4K_SL3000_ACTIVE__ = "v3.0.2";
+    win.__NF4K_SL3000_ACTIVE__ = "v3.1.0";
 
-    const VERSION = "v3.0.2";
+    const VERSION = "v3.1.0";
     const MAX_LOG_ENTRIES = 64;
     const origJsonParse = win.JSON && typeof win.JSON.parse === "function" ? win.JSON.parse.bind(win.JSON) : JSON.parse;
     const origJsonStringify =
@@ -38,7 +38,10 @@
     let badgeFullEl = null;
     let badgeActionsEl = null;
     let badgeHdrBtnEl = null;
+    let badgeAutoHdrBtnEl = null;
+    let badgeDetailsBtnEl = null;
     let badgeRestartBtnEl = null;
+    let badgeHovering = false;
     let hudMode = "compact"; // "compact" | "full" | "hidden"
     let latticeStyleEl = null;
     let prerollStageEl = null;
@@ -81,14 +84,18 @@
     let leaseHeartbeatInFlight = false;
     let pageUnloadReleaseSent = false;
     let edgeRestartInFlight = false;
+    let prefsUpdateInFlight = false;
     let companionHdrOverride = null;
     let companionHdrOverrideUntil = 0;
+    let lastTopRightMouseMoveTs = 0;
 
-    // Catalog Master-Version Cache (`GraphQL` + `Falcor` + `React Fiber` + `Manifest` fallback), Storage Migration & HDR Lease Session
+    // Catalog Master-Version Cache (`GraphQL` + `Falcor` + `React Fiber` + `Manifest` fallback), Storage Hygiene & HDR Lease/Autopilot Session
     const CATALOG_STORAGE_KEY = "nf4k_catalog_v1";
     const RANGE_PREF_STORAGE_KEY = "nf4k_range_pref";
     const LEASE_SID_STORAGE_KEY = "nf4k_lease_sid";
     const LEASE_ARMED_STORAGE_KEY = "nf4k_lease_armed";
+    const AUTOPILOT_VID_STORAGE_KEY = "nf4k_autopilot_vid";
+    const MANUAL_OVERRIDE_VID_STORAGE_KEY = "nf4k_manual_override_vid";
     const LEGACY_STORAGE_PREFIX = ["rx", "4k_"].join("");
     const LEGACY_DOM_PREFIX = ["rx", "90", "70", "xt-4k-"].join("");
     const LEGACY_DIAG_PILL_ID = LEGACY_DOM_PREFIX + "diag-pill";
@@ -98,7 +105,10 @@
     const titleCatalogMap = new Map();
     const episodeToShowMap = new Map();
     let lastDetailModalVideoId = "";
-    let rangePrefMem = "auto"; // "auto" | "force_sdr"
+    let rangePrefMem = "auto"; // "auto" | "force_sdr" (strictly transient in-memory, scoped to manualForceSdrVid)
+    let manualForceSdrVid = "";
+    let autopilotActedVidMem = "";
+    let manualOverrideVidMem = "";
     let leaseArmedMem = false;
     let legacyDuplicateScriptWarned = false;
     let legacyDomCheckInFlight = false;
@@ -108,16 +118,12 @@
     let lastAdvisorSyncTs = 0;
 
     function migrateLegacyStorageOnce() {
+        // v3.1.0 Foolproof Invariant: unconditionally purge sticky `nf4k_range_pref` & legacy `range_pref` from
+        // `localStorage` so an old `Alt+H` toggle can NEVER permanently lock future HDR sessions into SDR!
         try {
-            if (win.localStorage && typeof win.localStorage.getItem === "function") {
-                const legacyPrefKey = LEGACY_STORAGE_PREFIX + "range_pref";
-                const oldPref = win.localStorage.getItem(legacyPrefKey);
-                if (oldPref && !win.localStorage.getItem(RANGE_PREF_STORAGE_KEY)) {
-                    win.localStorage.setItem(RANGE_PREF_STORAGE_KEY, oldPref);
-                }
-                if (oldPref !== null && typeof win.localStorage.removeItem === "function") {
-                    win.localStorage.removeItem(legacyPrefKey);
-                }
+            if (win.localStorage && typeof win.localStorage.removeItem === "function") {
+                win.localStorage.removeItem(RANGE_PREF_STORAGE_KEY);
+                win.localStorage.removeItem(LEGACY_STORAGE_PREFIX + "range_pref");
             }
         } catch (_) {}
         try {
@@ -132,6 +138,68 @@
                 }
             }
         } catch (_) {}
+    }
+
+    function getAutopilotActedVid() {
+        try {
+            if (win.sessionStorage && typeof win.sessionStorage.getItem === "function") {
+                const v = win.sessionStorage.getItem(AUTOPILOT_VID_STORAGE_KEY);
+                if (typeof v === "string") {
+                    autopilotActedVidMem = v;
+                    return v;
+                }
+            }
+        } catch (_) {}
+        return autopilotActedVidMem;
+    }
+
+    function setAutopilotActedVid(vid) {
+        const clean = String(vid || "").trim();
+        autopilotActedVidMem = clean;
+        try {
+            if (win.sessionStorage) {
+                if (clean && typeof win.sessionStorage.setItem === "function") {
+                    win.sessionStorage.setItem(AUTOPILOT_VID_STORAGE_KEY, clean);
+                } else if (!clean && typeof win.sessionStorage.removeItem === "function") {
+                    win.sessionStorage.removeItem(AUTOPILOT_VID_STORAGE_KEY);
+                }
+            }
+        } catch (_) {}
+    }
+
+    function getManualOverrideVid() {
+        try {
+            if (win.sessionStorage && typeof win.sessionStorage.getItem === "function") {
+                const v = win.sessionStorage.getItem(MANUAL_OVERRIDE_VID_STORAGE_KEY);
+                if (typeof v === "string") {
+                    manualOverrideVidMem = v;
+                    return v;
+                }
+            }
+        } catch (_) {}
+        return manualOverrideVidMem;
+    }
+
+    function setManualOverrideVid(vid) {
+        const clean = String(vid || "").trim();
+        manualOverrideVidMem = clean;
+        try {
+            if (win.sessionStorage) {
+                if (clean && typeof win.sessionStorage.setItem === "function") {
+                    win.sessionStorage.setItem(MANUAL_OVERRIDE_VID_STORAGE_KEY, clean);
+                } else if (!clean && typeof win.sessionStorage.removeItem === "function") {
+                    win.sessionStorage.removeItem(MANUAL_OVERRIDE_VID_STORAGE_KEY);
+                }
+            }
+        } catch (_) {}
+    }
+
+    function isAutoEnableHdrEnabled() {
+        return Boolean(
+            companionStatus &&
+                companionStatus.hdr_lease &&
+                companionStatus.hdr_lease.auto_enable_hdr === true
+        );
     }
 
     function initOrRestoreLeaseSessionId() {
@@ -238,25 +306,32 @@
 
     loadPersistedCatalogCache();
 
+    function getCurrentScopedVideoId() {
+        if (isWatchPage()) return getActiveWatchVideoId();
+        return getDetailModalVideoId(null);
+    }
+
+    function resetTransientForceSdr() {
+        rangePrefMem = "auto";
+        manualForceSdrVid = "";
+    }
+
     function getRangePref() {
-        try {
-            const v = win.localStorage && win.localStorage.getItem(RANGE_PREF_STORAGE_KEY);
-            if (v === "force_sdr" || v === "auto") {
-                rangePrefMem = v;
-                return v;
+        if (rangePrefMem === "force_sdr") {
+            const curVid = getCurrentScopedVideoId();
+            if (manualForceSdrVid && curVid && manualForceSdrVid !== curVid) {
+                resetTransientForceSdr();
+                return "auto";
             }
-        } catch (_) {}
-        return rangePrefMem;
+            return "force_sdr";
+        }
+        return "auto";
     }
 
     function setRangePref(nextPref) {
         const clean = nextPref === "force_sdr" ? "force_sdr" : "auto";
         rangePrefMem = clean;
-        try {
-            if (win.localStorage && typeof win.localStorage.setItem === "function") {
-                win.localStorage.setItem(RANGE_PREF_STORAGE_KEY, clean);
-            }
-        } catch (_) {}
+        manualForceSdrVid = clean === "force_sdr" ? getCurrentScopedVideoId() || "__current__" : "";
         return clean;
     }
 
@@ -276,6 +351,9 @@
         const s = normalizeNumericVideoId(showId);
         if (e && s && e !== s) {
             episodeToShowMap.set(e, s);
+            if (isWatchPage()) {
+                evaluateWatchAutopilotHdr();
+            }
             return true;
         }
         return false;
@@ -299,6 +377,9 @@
             hasAudioSpatial: Boolean(entry.hasAudioSpatial),
             source: entry.source || "graphql",
         });
+        if (isWatchPage()) {
+            evaluateWatchAutopilotHdr();
+        }
         return true;
     }
 
@@ -808,14 +889,14 @@
                 rangeLabel = "HDR10";
             } else if (hdrDisp) {
                 if (pref === "force_sdr" && catHasHdr) {
-                    rangeLabel = "已锁SDR流 (支持HDR·按Alt+H切回)";
+                    rangeLabel = "本片临时锁SDR流";
                 } else if (pref === "force_sdr") {
-                    rangeLabel = "已锁SDR流 (按Alt+H回自动)";
+                    rangeLabel = "本片临时锁SDR流";
                 } else {
                     rangeLabel = "SDR母带";
                 }
             } else if (watchCat) {
-                rangeLabel = catHasHdr ? "SDR (该片支持HDR·可开Win+Alt+B)" : "原生SDR";
+                rangeLabel = catHasHdr ? "SDR (支持HDR母带)" : "原生SDR";
             } else {
                 rangeLabel = "SDR";
             }
@@ -884,30 +965,59 @@
         const hdrDisp = isHdrDisplayActive();
         const watchCat = isWatchPage() ? lookupCatalogInfo(getActiveWatchVideoId()) : null;
         const catHasHdr = Boolean(watchCat && (watchCat.hasHDR || watchCat.hasDolbyVision));
-        const showHdrInCompact = Boolean(
+        const hasRangeMismatch = Boolean(
             isWatchPage() && !hasError && ((catHasHdr && !hdrDisp) || (watchCat && !catHasHdr && hdrDisp))
         );
-        const showHdrBtn = Boolean(companionApiOnline && dispSup && (hudMode === "full" || showHdrInCompact));
+        const showHdrControls = Boolean(companionApiOnline && dispSup);
         const showRestartBtn = Boolean(companionApiOnline && isGpuFallbackActive());
 
-        if (!showHdrBtn && !showRestartBtn) {
-            badgeActionsEl.style.display = "none";
-            return;
-        }
         badgeActionsEl.style.display = "flex";
-        if (showHdrBtn) {
+        if (showHdrControls) {
             badgeHdrBtnEl.style.display = "inline-block";
             if (hdrSwitchInFlight) {
-                badgeHdrBtnEl.textContent = "⏳ 正在释放交换链并切换 HDR/SDR…";
-            } else if (!hdrDisp) {
-                badgeHdrBtnEl.textContent = isAutoRestoreSdrHintEnabled()
-                    ? "⚡ 一键开启系统 HDR (退出自动回 SDR)"
-                    : "⚡ 一键开启系统 HDR";
+                badgeHdrBtnEl.textContent = "⏳ 正在切换 HDR/SDR…";
+            } else if (hasRangeMismatch) {
+                badgeHdrBtnEl.textContent = !hdrDisp
+                    ? isAutoRestoreSdrHintEnabled()
+                        ? "⚡ 一键开启 HDR (看完自动回 SDR)"
+                        : "⚡ 一键开启 HDR"
+                    : "⚡ 一键切回 SDR";
             } else {
-                badgeHdrBtnEl.textContent = "⚡ 一键切回原生 SDR";
+                badgeHdrBtnEl.textContent = !hdrDisp ? "⚡ 切 HDR" : "⚡ 切 SDR";
             }
+            badgeHdrBtnEl.style.border = hasRangeMismatch
+                ? "1px solid #ffd166"
+                : "1px solid rgba(255,255,255,0.28)";
+            badgeHdrBtnEl.style.background = hasRangeMismatch
+                ? "rgba(245,176,65,0.24)"
+                : "rgba(255,255,255,0.10)";
+            badgeHdrBtnEl.style.color = hasRangeMismatch ? "#fff3bf" : "#f1f3f5";
         } else {
             badgeHdrBtnEl.style.display = "none";
+        }
+        if (badgeAutoHdrBtnEl) {
+            if (showHdrControls) {
+                const autoOn = isAutoEnableHdrEnabled();
+                badgeAutoHdrBtnEl.style.display = "inline-block";
+                badgeAutoHdrBtnEl.textContent = prefsUpdateInFlight
+                    ? "⏳ 保存中…"
+                    : autoOn
+                      ? "🤖 自动 HDR: 开"
+                      : "👆 自动 HDR: 关";
+                badgeAutoHdrBtnEl.style.border = autoOn
+                    ? "1px solid rgba(0,255,157,0.55)"
+                    : "1px solid rgba(255,255,255,0.25)";
+                badgeAutoHdrBtnEl.style.background = autoOn
+                    ? "rgba(0,255,157,0.15)"
+                    : "rgba(255,255,255,0.08)";
+                badgeAutoHdrBtnEl.style.color = autoOn ? "#d8fff0" : "#ced4da";
+            } else {
+                badgeAutoHdrBtnEl.style.display = "none";
+            }
+        }
+        if (badgeDetailsBtnEl) {
+            badgeDetailsBtnEl.style.display = "inline-block";
+            badgeDetailsBtnEl.textContent = hudMode === "full" ? "📊 收起" : "📊 详情";
         }
         if (badgeRestartBtnEl) {
             if (showRestartBtn) {
@@ -994,9 +1104,9 @@
 
     function scheduleAutoFadeAfterPlaying(delayMs = 6000) {
         clearFadeTimers();
-        if (hasError || hasWarning || hudMode === "full" || hudMode === "hidden") return;
+        if (hasError || hasWarning || badgeHovering || hudMode === "full" || hudMode === "hidden") return;
         fadeTimer = win.setTimeout(() => {
-            if (badgeEl && !hasError && !hasWarning && hudMode === "compact") {
+            if (badgeEl && !hasError && !hasWarning && !badgeHovering && hudMode === "compact") {
                 badgeEl.style.opacity = "0";
                 badgeEl.style.pointerEvents = "none";
             }
@@ -1084,6 +1194,9 @@
                 }
                 if (wasOffline && isWatchPage()) {
                     sendHdrLeaseHeartbeatIfActive();
+                }
+                if (isWatchPage()) {
+                    evaluateWatchAutopilotHdr();
                 }
                 syncDetailModalAdvisor();
                 if (badgeEl) renderBadge();
@@ -1353,12 +1466,121 @@
             });
     }
 
-    function switchWindowsHdrViaCompanion(desiredEnable) {
+    function toggleAutoEnableHdrViaCompanion() {
+        const P = win.Promise || Promise;
+        if (prefsUpdateInFlight || !origFetch) return P.resolve(false);
+        const nextAuto = !isAutoEnableHdrEnabled();
+        prefsUpdateInFlight = true;
+        if (badgeEl) renderBadge();
+        return fetchCompanionEndpoint("/prefs", "POST", { auto_enable_hdr: nextAuto }, 2500).then((res) => {
+            prefsUpdateInFlight = false;
+            if (res && res.ok) {
+                companionApiOnline = true;
+                if (!companionStatus) companionStatus = { ok: true };
+                if (res.hdr_lease) {
+                    companionStatus.hdr_lease = res.hdr_lease;
+                } else {
+                    if (!companionStatus.hdr_lease) companionStatus.hdr_lease = {};
+                    companionStatus.hdr_lease.auto_enable_hdr = Boolean(
+                        res.prefs && typeof res.prefs.auto_enable_hdr === "boolean"
+                            ? res.prefs.auto_enable_hdr
+                            : nextAuto
+                    );
+                }
+                const finalAuto = isAutoEnableHdrEnabled();
+                logStatus("PREF_AUTOPILOT:" + (finalAuto ? "ON" : "OFF"));
+                syncDetailModalAdvisor();
+                if (badgeEl) renderBadge();
+                showTemporaryNoticeBanner(
+                    finalAuto
+                        ? "🤖 已开启「全自动傻瓜 HDR 模式」(看 HDR 片自动开 · 看完自动回 SDR)"
+                        : "👆 已切换为「手动模式」(仅提示片源规格，点击按钮才切换 HDR)",
+                    4500
+                );
+                if (finalAuto && isWatchPage()) {
+                    evaluateWatchAutopilotHdr();
+                }
+                return true;
+            }
+            if (badgeEl) renderBadge();
+            return false;
+        });
+    }
+
+    function evaluateWatchAutopilotHdr() {
+        if (!isWatchPage()) return false;
+        const vid = getActiveWatchVideoId();
+        if (!vid) return false;
+
+        const prevActed = getAutopilotActedVid();
+        if (prevActed && prevActed !== vid) {
+            setAutopilotActedVid("");
+        }
+        const prevManual = getManualOverrideVid();
+        if (prevManual && prevManual !== vid) {
+            setManualOverrideVid("");
+        }
+
+        if (getAutopilotActedVid() === vid || getManualOverrideVid() === vid) {
+            return false;
+        }
+        if (!companionApiOnline || hdrSwitchInFlight || reloadingForHdrSwitch || edgeRestartInFlight) {
+            return false;
+        }
+        if (companionStatus && companionStatus.display && companionStatus.display.hdr_supported === false) {
+            return false;
+        }
+        if (!isAutoEnableHdrEnabled()) {
+            return false;
+        }
+
+        const info = lookupCatalogInfo(vid);
+        if (!info) return false;
+
+        const hasHdrMaster = Boolean(info.hasHDR || info.hasDolbyVision);
+        const hdrDisp = isHdrDisplayActive();
+
+        if (hasHdrMaster && !hdrDisp) {
+            setAutopilotActedVid(vid);
+            resetTransientForceSdr();
+            logStatus("AUTOPILOT:HDR_ON:" + vid, true);
+            showTemporaryNoticeBanner(
+                "🤖 检测到 4K HDR 母带 · 正在全自动开启系统 HDR10（看完自动回 SDR）…",
+                5000
+            );
+            switchWindowsHdrViaCompanion(true, "autopilot");
+            return true;
+        }
+
+        if (!hasHdrMaster && info.source !== "manifest" && hdrDisp && isHdrLeaseArmedOrActive()) {
+            setAutopilotActedVid(vid);
+            logStatus("AUTOPILOT:SDR_RESTORE:" + vid, true);
+            showTemporaryNoticeBanner(
+                "🤖 当前为纯 SDR 片源 · 正在自动切回原生 SDR 桌面防发灰…",
+                5000
+            );
+            switchWindowsHdrViaCompanion(false, "autopilot");
+            return true;
+        }
+
+        return false;
+    }
+
+    function switchWindowsHdrViaCompanion(desiredEnable, triggerSource = "manual") {
         const P = win.Promise || Promise;
         if (hdrSwitchInFlight || !origFetch) return P.resolve(false);
         const wantHdr = typeof desiredEnable === "boolean" ? desiredEnable : !isHdrDisplayActive();
         const wasArmedBefore = isLeaseArmedInSession();
         const onWatchNow = isWatchPage();
+        if (triggerSource === "manual") {
+            const curVid = getCurrentScopedVideoId();
+            if (curVid) {
+                setManualOverrideVid(curVid);
+            }
+        }
+        if (wantHdr) {
+            resetTransientForceSdr();
+        }
         hdrSwitchInFlight = true;
         setLeaseArmedInSession(wantHdr);
         syncDetailModalAdvisor();
@@ -1402,27 +1624,32 @@
                         companionStatus.hdr_lease.active = false;
                     }
                     if (res.edge_gpu) {
-                        if (!companionStatus) companionStatus = { ok: true };
                         companionStatus.edge_gpu = res.edge_gpu;
                         if (res.edge_gpu.gl_disabled && isWatchPage()) {
                             triggerGpuFallbackError("POST_HDR_GL_DISABLED");
                         }
                     }
-                    if (finalHdr && getRangePref() === "force_sdr") {
-                        setRangePref("auto");
+                    if (finalHdr) {
+                        resetTransientForceSdr();
                     }
-                    logStatus("HDR_1CLICK:" + (finalHdr ? "ON" : "OFF"));
+                    logStatus(
+                        (triggerSource === "autopilot" ? "HDR_AUTO:" : "HDR_1CLICK:") + (finalHdr ? "ON" : "OFF")
+                    );
                     syncDetailModalAdvisor();
                     if (badgeEl) renderBadge();
                     const autoRestoreMsg = finalHdr && isAutoRestoreSdrHintEnabled();
                     if (isWatchPage()) {
                         reloadingForHdrSwitch = true;
                         showTemporaryNoticeBanner(
-                            finalHdr
-                                ? autoRestoreMsg
-                                    ? "✨ 已安全释放交换链并开启系统 HDR10 (退出自动回 SDR) · 正在刷新拉取 4K HDR10 母带…"
-                                    : "✨ 已安全释放交换链并开启系统 HDR10 · 正在刷新拉取 4K HDR10 母带…"
-                                : "🎬 已安全释放交换链并切回原生 SDR 桌面 · 正在刷新重新拉流…",
+                            triggerSource === "autopilot"
+                                ? finalHdr
+                                    ? "🤖 已全自动开启系统 HDR10（看完自动回 SDR）· 正在刷新拉取 4K HDR10 母带…"
+                                    : "🤖 当前为纯 SDR 片源 · 已自动切回原生 SDR 桌面并重新拉流…"
+                                : finalHdr
+                                  ? autoRestoreMsg
+                                      ? "✨ 已安全释放交换链并开启系统 HDR10 (退出自动回 SDR) · 正在刷新拉取 4K HDR10 母带…"
+                                      : "✨ 已安全释放交换链并开启系统 HDR10 · 正在刷新拉取 4K HDR10 母带…"
+                                  : "🎬 已安全释放交换链并切回原生 SDR 桌面 · 正在刷新重新拉流…",
                             4500
                         );
                         win.setTimeout(() => {
@@ -1777,7 +2004,7 @@
                 if (ev) ev.__nf4kHandledHdrClick = true;
                 if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
                 if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
-                switchWindowsHdrViaCompanion(!isHdrDisplayActive());
+                switchWindowsHdrViaCompanion(!isHdrDisplayActive(), "manual");
             };
             hdrSwitchBtn.onclick = onHdrSwitchClick;
             if (typeof hdrSwitchBtn.addEventListener === "function") {
@@ -1882,8 +2109,8 @@
             if (info && hasHdrMaster) {
                 btnText =
                     pref === "force_sdr"
-                        ? "流偏好: 强制SDR (点此或按Alt+H恢复HDR)"
-                        : "流偏好: 自动HDR (点此或按Alt+H锁SDR)";
+                        ? "本片流偏好: 临时锁SDR (点此恢复自动HDR)"
+                        : "本片流偏好: 自动HDR (点此临时锁SDR)";
                 toggleBtn.textContent = btnText;
                 toggleBtn.style.cssText =
                     "display:inline-block;cursor:pointer;padding:1px 8px;border-radius:4px;" +
@@ -2179,6 +2406,22 @@
         const nowWatchPath = curPath.includes("/watch");
         reloadingForHdrSwitch = false;
         pageUnloadReleaseSent = false;
+        resetTransientForceSdr();
+
+        if (nowWatchPath) {
+            const nextWatchVid = getActiveWatchVideoId();
+            const prevActed = getAutopilotActedVid();
+            if (prevActed && prevActed !== nextWatchVid) {
+                setAutopilotActedVid("");
+            }
+            const prevManual = getManualOverrideVid();
+            if (prevManual && prevManual !== nextWatchVid) {
+                setManualOverrideVid("");
+            }
+        } else {
+            setAutopilotActedVid("");
+            setManualOverrideVid("");
+        }
 
         // Collision B Root Fix (#178 §2.2) + HDR Lease Auto-Restore SDR on `/watch -> /browse`:
         // cleanly close `/watch` `<video>` & `MF_CDM` swapchain and release active HDR lease!
@@ -2239,8 +2482,10 @@
         clearFatalDomWatchdogs();
         if (nowWatchPath) {
             disconnectAdvisorBodyObserver();
+            evaluateWatchAutopilotHdr();
             probeCompanionStatus(true).then(() => {
                 sendHdrLeaseHeartbeatIfActive();
+                evaluateWatchAutopilotHdr();
             });
             armWatchFatalErrorWatchdogs();
         } else {
@@ -2348,7 +2593,23 @@
             "padding:7px 13px;border:1px solid #00ff9d;border-radius:8px;max-width:84vw;word-break:break-all;" +
             "cursor:pointer;opacity:1;display:block;transition:opacity 0.55s ease;" +
             "box-shadow:0 4px 16px rgba(0,0,0,0.55);";
-        badgeEl.title = "按 Alt+Q 切换「精简状态 / 完整底层诊断 / 隐藏」 · 点击隐藏";
+        badgeEl.title = "点击按钮切换自动 HDR / 详情 · 鼠标移至右上角自动唤醒胶囊";
+        if (typeof badgeEl.addEventListener === "function") {
+            badgeEl.addEventListener("mouseenter", () => {
+                badgeHovering = true;
+                clearFadeTimers();
+                if (badgeEl && hudMode !== "hidden") {
+                    badgeEl.style.opacity = "1";
+                    badgeEl.style.pointerEvents = "auto";
+                }
+            });
+            badgeEl.addEventListener("mouseleave", () => {
+                badgeHovering = false;
+                if (!hasError && !hasWarning && hudMode === "compact") {
+                    scheduleAutoFadeAfterPlaying(4500);
+                }
+            });
+        }
 
         badgeCompactEl = win.document.createElement("div");
         badgeCompactEl.id = "nf4k-sl3000-hud-compact";
@@ -2363,7 +2624,7 @@
         badgeActionsEl = win.document.createElement("div");
         badgeActionsEl.id = "nf4k-sl3000-hud-actions";
         badgeActionsEl.style.cssText =
-            "display:none;align-items:center;gap:6px;margin-top:5px;padding-top:4px;" +
+            "display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:5px;padding-top:4px;" +
             "border-top:1px solid rgba(255,255,255,0.14);";
 
         badgeHdrBtnEl = win.document.createElement("button");
@@ -2380,11 +2641,63 @@
             if (ev) ev.__nf4kHandledHudHdr = true;
             if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
             if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
-            switchWindowsHdrViaCompanion(!isHdrDisplayActive());
+            switchWindowsHdrViaCompanion(!isHdrDisplayActive(), "manual");
         };
         badgeHdrBtnEl.onclick = onHudHdrClick;
         if (typeof badgeHdrBtnEl.addEventListener === "function") {
             badgeHdrBtnEl.addEventListener("click", onHudHdrClick);
+        }
+
+        badgeAutoHdrBtnEl = win.document.createElement("button");
+        badgeAutoHdrBtnEl.id = "nf4k-sl3000-hud-autopilot-btn";
+        if (typeof badgeAutoHdrBtnEl.setAttribute === "function") {
+            badgeAutoHdrBtnEl.setAttribute("type", "button");
+        }
+        badgeAutoHdrBtnEl.style.cssText =
+            "display:none;cursor:pointer;padding:2px 9px;border-radius:4px;" +
+            "font:600 11.5px/1.35 'Segoe UI',system-ui,'Microsoft YaHei UI',sans-serif;" +
+            "border:1px solid rgba(0,255,157,0.55);background:rgba(0,255,157,0.15);color:#d8fff0;";
+        const onHudAutoHdrClick = (ev) => {
+            if (ev && ev.__nf4kHandledHudAuto) return;
+            if (ev) ev.__nf4kHandledHudAuto = true;
+            if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
+            if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
+            toggleAutoEnableHdrViaCompanion();
+        };
+        badgeAutoHdrBtnEl.onclick = onHudAutoHdrClick;
+        if (typeof badgeAutoHdrBtnEl.addEventListener === "function") {
+            badgeAutoHdrBtnEl.addEventListener("click", onHudAutoHdrClick);
+        }
+
+        badgeDetailsBtnEl = win.document.createElement("button");
+        badgeDetailsBtnEl.id = "nf4k-sl3000-hud-details-btn";
+        if (typeof badgeDetailsBtnEl.setAttribute === "function") {
+            badgeDetailsBtnEl.setAttribute("type", "button");
+        }
+        badgeDetailsBtnEl.style.cssText =
+            "display:inline-block;cursor:pointer;padding:2px 9px;border-radius:4px;" +
+            "font:600 11.5px/1.35 'Segoe UI',system-ui,'Microsoft YaHei UI',sans-serif;" +
+            "border:1px solid rgba(255,255,255,0.28);background:rgba(255,255,255,0.10);color:#e9ecef;";
+        const onHudDetailsClick = (ev) => {
+            if (ev && ev.__nf4kHandledHudDetails) return;
+            if (ev) ev.__nf4kHandledHudDetails = true;
+            if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
+            if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
+            clearFadeTimers();
+            hudMode = hudMode === "full" ? "compact" : "full";
+            if (badgeEl) {
+                badgeEl.style.display = "block";
+                badgeEl.style.opacity = "1";
+                badgeEl.style.pointerEvents = "auto";
+            }
+            renderBadge();
+            if (hudMode === "compact" && !hasError && !hasWarning && !badgeHovering) {
+                scheduleAutoFadeAfterPlaying(4500);
+            }
+        };
+        badgeDetailsBtnEl.onclick = onHudDetailsClick;
+        if (typeof badgeDetailsBtnEl.addEventListener === "function") {
+            badgeDetailsBtnEl.addEventListener("click", onHudDetailsClick);
         }
 
         badgeRestartBtnEl = win.document.createElement("button");
@@ -2410,8 +2723,13 @@
 
         badgeEl.onclick = () => {
             clearFadeTimers();
-            hudMode = "hidden";
-            renderBadge();
+            if (hudMode === "full") {
+                hudMode = "compact";
+                renderBadge();
+            } else if (badgeEl) {
+                badgeEl.style.opacity = "0";
+                badgeEl.style.pointerEvents = "none";
+            }
         };
         // Mount `badgeEl` on `document.body` BEFORE appending child HUD spans (`children[0]` = compact,
         // `children[1]` = full, `children[2]` = actions) so `appendedChildren[0]` & `children[1]` invariants hold!
@@ -2419,7 +2737,9 @@
         badgeEl.appendChild(badgeCompactEl);
         badgeEl.appendChild(badgeFullEl);
         badgeEl.appendChild(badgeActionsEl);
+        badgeActionsEl.appendChild(badgeAutoHdrBtnEl);
         badgeActionsEl.appendChild(badgeHdrBtnEl);
+        badgeActionsEl.appendChild(badgeDetailsBtnEl);
         badgeActionsEl.appendChild(badgeRestartBtnEl);
         renderBadge();
         suppressLegacyDuplicateScriptDom(null);
@@ -2434,6 +2754,7 @@
         probeCompanionStatus(false).then(() => {
             if (isWatchPage()) {
                 sendHdrLeaseHeartbeatIfActive();
+                evaluateWatchAutopilotHdr();
             }
         });
 
@@ -4137,6 +4458,28 @@
                 });
             }
             win.addEventListener(
+                "mousemove",
+                (ev) => {
+                    if (!badgeEl || hudMode === "hidden" || !ev) return;
+                    const now = nowMs();
+                    if (now - lastTopRightMouseMoveTs < 200) return;
+                    lastTopRightMouseMoveTs = now;
+                    const vw = Number(win.innerWidth) || 1920;
+                    if (ev.clientX >= vw - 440 && ev.clientY >= 0 && ev.clientY <= 160) {
+                        if (badgeEl.style.opacity === "0") {
+                            badgeEl.style.display = "block";
+                            badgeEl.style.opacity = "1";
+                            badgeEl.style.pointerEvents = "auto";
+                            renderBadge();
+                        }
+                        if (!badgeHovering && hudMode === "compact" && !hasError && !hasWarning) {
+                            scheduleAutoFadeAfterPlaying(4500);
+                        }
+                    }
+                },
+                { passive: true }
+            );
+            win.addEventListener(
                 "keydown",
                 (ev) => {
                     if (!ev || !ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
@@ -4219,14 +4562,36 @@
                         }
                         lastHdrToggleTs = nowMs();
                         const nowHdr = isHdrDisplayActive();
-                        if (!nowHdr && !from1Click) {
+                        if (nowHdr) {
+                            resetTransientForceSdr();
+                        } else if (!from1Click) {
                             setLeaseArmedInSession(false);
                         }
                         logStatus("HDR_TOGGLE:" + (nowHdr ? "ON" : "OFF"));
                         syncDetailModalAdvisor();
                         if (isWatchPage()) {
-                            if (!from1Click) {
-                                showTemporaryNoticeBanner("💡 系统 HDR 已切换 · 按 F5 刷新即可按新模式重新拉流", 6000);
+                            if (!from1Click && !hdrSwitchInFlight && !reloadingForHdrSwitch) {
+                                const curVid = getActiveWatchVideoId();
+                                if (curVid) {
+                                    setManualOverrideVid(curVid);
+                                }
+                                resetTransientForceSdr();
+                                reloadingForHdrSwitch = true;
+                                showTemporaryNoticeBanner(
+                                    "✨ 检测到系统 HDR 切换 · 正在自动刷新匹配最佳画质流…",
+                                    4500
+                                );
+                                releaseAllActiveMediaPipelines(200).then(() => {
+                                    try {
+                                        if (win.location && typeof win.location.reload === "function") {
+                                            reloadingForHdrSwitch = true;
+                                            win.location.reload();
+                                        }
+                                    } catch (_) {}
+                                    win.setTimeout(() => {
+                                        reloadingForHdrSwitch = false;
+                                    }, 1500);
+                                });
                             }
                         } else {
                             renderBadge();

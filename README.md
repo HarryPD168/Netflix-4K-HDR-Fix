@@ -1,11 +1,11 @@
-# Netflix & 跨平台流媒体 Windows 10 4K HDR10 / Dolby Atmos 硬件直通与桌面联动套件 (`v4.0`)
+# Netflix & 跨平台流媒体 Windows 10 4K HDR10 / Dolby Atmos 硬件直通与纯鼠标傻瓜式套件 (`v4.1`)
 
 本套件是一套**完全自包含、零第三方 Python 依赖、零系统/浏览器磁盘文件修改**的独立工程项目，专为 **Windows 10 / 11 + Microsoft Edge / Netflix PWA + 支持 PlayReady SL3000 硬件 DRM 的独立/核心显卡（AMD / NVIDIA / Intel）** 打造：
 
 1. **彻底根治 Windows 10 Netflix 4K 报错**：闭合 `mfsvr.dll` 硬件保护双向 DComp 竞态（彻底消除 `D7361-1253-887A0001`、`D7361-1254-8007139F`、`D7353-5101`、`D7355-1204`、`E100`），满血解锁 **`3840×2160` 4K UHD HEVC Main10 + 真 10-bit HDR10 + `768 kbps` Dolby Atmos 全景声 / `640 kbps` 5.1 环绕声**。
-2. **保守半自动「观影 HDR 租约 + 退出自动回原生 SDR」**：绝不在浏览网页时意外自动黑屏切 HDR；一旦在观影时点击 **`⚡ 一键开启系统 HDR`**（或双击托盘 / 按 **`Ctrl + Alt + H`**），后台自动建立观影 HDR 租约——**连续追剧切下一集防抖保持不闪屏，看完退出播放页、关闭标签页或关闭本地播放器后自动还原纯净原生 SDR 桌面**！
-3. **跨平台流媒体与本地原盘全覆盖**：新增轻量跨平台助手脚本与本地容器嗅探器，支持 **YouTube、Bilibili、腾讯视频（网页 + PC 客户端 `10-bit SDR` 防发灰保护）、夸克网盘（网页 + 客户端）** 以及 **Windows 媒体播放器 / PotPlayer / MPV / VLC / MPC** 本地 4K HDR10 / 杜比视界原盘联动。
-4. **原生右下角系统托盘（System Tray）与免装 Python 便携分发**：守护进程内置零依赖 Win32 托盘图标与快捷菜单，静默过滤 `--extension-process` 浏览器扩展背景进程（零无效补丁与日志噪音），并提供官方数字签名嵌入式 Python 一键便携打包器（零杀软误报、新电脑解压即用）。
+2. **⚡ 零快捷键「防闪黑鼠标一键切 HDR + 看完自动回原生 SDR」（默认模式）**：**当屏幕处于 SDR 时打开支持 HDR 的影片，绝不擅自黑屏切屏**，而是在播放页右上角直接浮现醒目的 **`⚡ 一键开启 HDR（看完自动回 SDR）`** 鼠标按钮（同时彻底清除历史残留锁 SDR 陷阱、免记任何 `Alt+H` / `Alt+Q` / `F5` 快捷键）；一旦点击开启，**连续追剧切下一集保持 HDR 不闪屏，看完退出播放页、切换至纯 SDR 片源或关闭播放器后全自动还原纯净原生 SDR 桌面**！（胶囊与托盘亦提供可选的 **`🤖 自动 HDR`** 开关供需要全自动开 HDR 的用户随时切换。）
+3. **跨平台流媒体与本地原盘全覆盖**：内置跨平台助手脚本与本地容器嗅探器，支持 **YouTube、Bilibili、腾讯视频（网页 + PC 客户端 `10-bit SDR` 防发灰保护）、夸克网盘（网页 + 客户端）** 以及 **Windows 媒体播放器 / PotPlayer / MPV / VLC / MPC** 本地 4K HDR10 / 杜比视界原盘联动。
+4. **原生右下角系统托盘（System Tray）、纯鼠标网页胶囊与免装 Python 便携分发**：网页右上角鼠标移入即自动唤醒胶囊，纯鼠标一键点按 **`⚡ 一键开启 HDR / 切 SDR`**、**`📊 详情`**、**`👆 自动 HDR: 关/开`**；外部切换显示器 HDR 时网页**自动无缝续播刷新（免按 `F5`）**；守护进程静默过滤 `--extension-process` 浏览器扩展进程，并提供官方数字签名嵌入式 Python 一键便携打包器。
 
 ---
 
@@ -13,17 +13,17 @@
 
 | 路径 | 版本 / 类型 | 核心职责说明 |
 | :--- | :--- | :--- |
-| **`Netflix_4K_控制中心.cmd`** | `v4.0` 主入口 | **日常交互主入口**（优先调用内置便携 `runtime\python.exe`，自动回退系统 Python；支持任意目录命令行调用）。 |
-| **`netflix_4k_ctl.py`** | `v4.0` 核心控制 | `<1s` 8 层全栈深度体检 (`--doctor`)、状态巡检 (`--status`)、观影/虚拟屏模式切换、`PT0S` 永不限时任务编排、双油猴脚本一键安装 (`--install-userscripts`)。 |
-| **`netflix_win10_dcomp_companion.py`** | `v4.0` 后台守护 | `25ms` 纯网页渲染器 (`RENDERER_WEB`) 2-Hook DComp 内存补丁 + PE64 动态特征码引擎 + 右下角系统托盘 (`Ctrl+Alt+H`) + HDR 观影租约自动回 SDR + 本地 MKV/MP4 HDR 原盘嗅探 + `:18924` 多平台安全接口。 |
-| **`Netflix_Win10_4K_HDR_Fix.user.js`** | `v3.0.2` 核心脚本 | **Netflix 专属底层脚本**：Win10 4K/HDR10/Atmos 能力协商、三锚点 DComp 闸门（慢速 CDN 长缓冲防 `D7353-5101` 守护）、连分数 `4px` 晶格、多集单实例 `SL3000` 复用、切屏前交换链安全释放与退出自动还原 SDR 租约。 |
-| **`Streaming_HDR_Assistant.user.js`** | `v1.0.1` 跨平台脚本 | **跨平台 HDR/画质助手**：适配 **YouTube / Bilibili / 腾讯视频网页 / 夸克网盘网页**，零篡改 MSE 字节流，自动识别片源真 HDR10/杜比/SDR 母带、一键切 HDR（看完自动回 SDR）及 SDR 防发灰保护。 |
-| **`toggle_virtual_displays.py`** | `v4.0` 拓扑管理 | 原生 Win32 `SetupAPI` + `CfgMgr32` 虚拟显示适配器（`ROOT\*` / `SWD\*` / `UMB\*`）识别与开关，内置 3 层 `PCI\*` 物理显卡硬锁保护。 |
-| **`start_netflix_4k_companion.cmd`** | `v4.0` 快捷启动 | 执行机器码与动态特征码自检 (`--self-test`) 后重启守护进程与系统托盘。 |
-| **`tools/build_portable_release.py`** | `v4.0` 便携打包 | 拉取 Python 官方数字签名 `python-embed-amd64` 构建免装 Python、零防毒误报的绿色便携发布包 (`.zip` + `.sha256`)。 |
-| **`tests/run_regression_suite.py`** | `v4.0` 验证门禁 | `<6s` 零闪屏 **12 大自动化质量、慢速 CDN 混沌测试、并发模糊测试、GDI/USER 句柄零泄漏与性能基准门禁**（含工作区与 `git log -p` 历史隐私脱敏扫描）。 |
-| **`tests/js_harness_runner.js`** | `v4.0` 沙箱测试 | 零依赖 Node.js `vm` 虚拟时钟、MSE/EME 与轻量 DOM 沙箱，验证双油猴脚本状态机、慢速 4K 缓冲防脱落与热路径性能基准。 |
-| **`tests/verify_live_deployment.py`** | `v4.0` 实机取证 | 只读零模拟实机部署与 Edge 渲染器私有内存 (`PROCESS_VM_READ`) 取证审计器（核验守护 PID、托盘 `HWND`、`:18924` SHA-256、内存生效脚本版本与实时 `LIVE:3840x2160` 状态）。 |
+| **`Netflix_4K_控制中心.cmd`** | `v4.1` 主入口 | **日常交互主入口**（优先调用内置便携 `runtime\python.exe`，自动回退系统 Python；支持任意目录命令行调用）。 |
+| **`netflix_4k_ctl.py`** | `v4.1` 核心控制 | `<1s` 8 层全栈深度体检 (`--doctor`)、状态巡检 (`--status`)、全自动傻瓜 HDR 模式开关、观影/虚拟屏模式切换、`PT0S` 任务编排、双油猴脚本一键安装 (`--install-userscripts`)。 |
+| **`netflix_win10_dcomp_companion.py`** | `v4.1` 后台守护 | `25ms` 纯网页渲染器 (`RENDERER_WEB`) 2-Hook DComp 内存补丁 + PE64 动态特征码引擎 + 右下角系统托盘 + **全自动 HDR 观影租约与本地原盘自动开/回 SDR** + `:18924` (`/status` · `/hdr` · `/hdr/lease` · `/prefs`) 安全接口。 |
+| **`Netflix_Win10_4K_HDR_Fix.user.js`** | `v3.1.0` 核心脚本 | **Netflix 专属底层脚本**：Win10 4K/HDR10/Atmos 能力协商、**傻瓜式全自动 HDR/SDR 匹配 + 自动清扫历史锁 SDR 陷阱 + 免 `F5` 自动刷新 + 纯鼠标右上角胶囊**、三锚点 DComp 闸门与退出自动回 SDR。 |
+| **`Streaming_HDR_Assistant.user.js`** | `v1.1.0` 跨平台脚本 | **跨平台全自动 HDR 助手**：适配 **YouTube / Bilibili / 腾讯视频网页 / 夸克网盘网页**，自动识别真 HDR10/杜比/SDR 母带、全自动开 HDR 带秒数续播（智能排除 Shorts）、纯鼠标胶囊开关与 SDR 防发灰保护。 |
+| **`toggle_virtual_displays.py`** | `v4.1` 拓扑管理 | 原生 Win32 `SetupAPI` + `CfgMgr32` 虚拟显示适配器（`ROOT\*` / `SWD\*` / `UMB\*`）识别与开关，内置 3 层 `PCI\*` 物理显卡硬锁保护。 |
+| **`start_netflix_4k_companion.cmd`** | `v4.1` 快捷启动 | 执行机器码与动态特征码自检 (`--self-test`) 后重启守护进程与系统托盘。 |
+| **`tools/build_portable_release.py`** | `v4.1` 便携打包 | 拉取 Python 官方数字签名 `python-embed-amd64` 构建免装 Python、零防毒误报的绿色便携发布包 (`.zip` + `.sha256`)。 |
+| **`tests/run_regression_suite.py`** | `v4.1` 验证门禁 | `<6s` 零闪屏 **12 大自动化质量、全自动 HDR 状态机、慢速 CDN 混沌测试、并发模糊测试、句柄零泄漏与性能基准门禁**。 |
+| **`tests/js_harness_runner.js`** | `v4.1` 沙箱测试 | 零依赖 Node.js `vm` 虚拟时钟、MSE/EME 与轻量 DOM 沙箱，验证双油猴脚本全自动防死循环、纯鼠标胶囊交互与热路径性能基准。 |
+| **`tests/verify_live_deployment.py`** | `v4.1` 实机取证 | 只读零模拟实机部署与 Edge 渲染器私有内存 (`PROCESS_VM_READ`) 取证审计器（核验守护 PID、托盘 `HWND`、`:18924` SHA-256、内存生效脚本版本与实时 `LIVE:3840x2160` 状态）。 |
 
 > *注：运行期自动生成的 `companion_daemon.log`（`512 KB` 自动轮转）、`rva_cache.json`、`virtual_display_state.json`、`companion_prefs.json` 均已纳入 `.gitignore` 隔离，且全项目启用 `-B` 零 `__pycache__` 保护。*
 
@@ -42,19 +42,20 @@
   - **左键 / 右键单击托盘图标**：打开完整中文快捷控制菜单（开关观影 HDR、开关「退出自动回 SDR」、切换观影/虚拟屏模式、一键安装双油猴脚本、满血重启 Edge、弹窗查看 `--doctor` 体检报告）。
   - **双击托盘图标** 或 按全局热键 **`Ctrl + Alt + H`**（可在托盘菜单随时开关）：一键开启/关闭「带退出自动回 SDR 租约的观影 HDR10」（若当前正打开本地播放器看 HDR 原盘，租约自动绑定该播放器进程，关播放器即回 SDR）。
 
-### 2.2 网页端（Netflix / YouTube / B站 / 腾讯 / 夸克）操作与快捷键
+### 2.2 网页端（零快捷键 · 纯鼠标悬浮胶囊交互）
 
-| 快捷键 / 网页按钮 | 功能说明 |
+默认采用 **「防意外闪黑 · 纯鼠标一键切 HDR + 看完自动回 SDR」** 模式：在 SDR 桌面打开支持 HDR 的影片时**不会擅自黑屏切换**，而是自动浮现醒目的一键切换按钮；全程无需记任何快捷键，**鼠标移到播放画面右上角**即可随时唤醒状态胶囊：
+
+| 网页鼠标胶囊按钮 / 可选快捷键 | 功能说明 |
 | :--- | :--- |
-| **`⚡ 一键开启系统 HDR (退出自动回 SDR)`** | 当片源具备真 HDR10 / 杜比母带而当前桌面为 SDR 时浮现：零 UAC 弹窗安全释放交换链并开启系统 HDR，自动刷新拉取 4K HDR 流；**连续追剧切集保持 HDR 不闪黑，退出播放后自动切回原生 SDR**。 |
-| **`⚡ 一键切回原生 SDR`** | 在观看仅 SDR 母带片源而系统处于手动常驻 HDR 时浮现，一键退回原生 SDR 消除暗部发灰（若处于自动 HDR 租约下打开腾讯/夸克 SDR 视频，会自动无感退回 SDR）。 |
-| **`Alt + Q`** | 在 Netflix、YouTube、B站、腾讯、夸克播放页通用：循环切换右上角状态胶囊 **「精简状态（开播自动淡出）」→「完整底层诊断」→「完全隐藏」**。 |
-| **`Alt + H`**（Netflix 专属） | 在系统开启 HDR 时，动态切换 Netflix 双母带片源拉流策略：**「自动优先 4K HDR10 流」↔「强制锁定 4K SDR 流」**。 |
-| **`🔄 一键重启 Netflix 恢复 4K 硬件加速`** | 仅当 Edge GPU 进程崩溃降级时自动浮现：专为无地址栏 Netflix PWA 设计，一键挂载 `--disable-gpu-process-crash-limit` 恢复满血硬件加速并回到当前剧集。 |
-| **`Ctrl + Alt + Shift + D`** | Netflix 官方内置流媒体统计面板（查看实时 `3840×2160` 码率、VMAF、音轨通道与 `HDR support`）。 |
+| **`⚡ 一键开启 HDR (看完自动回 SDR)` / `⚡ 切 SDR`** | **核心默认交互**：当片源支持真 HDR10 / 杜比而当前桌面为 SDR 时高亮浮现，鼠标一键点按即零弹窗开启系统 HDR 并自动续播刷新（免按 `F5`）；**连续追剧切集保持不闪屏，看完退出后自动切回原生 SDR**。 |
+| **`📊 详情` / `收起`** | **纯鼠标一键展开/收起底层流媒体诊断面板**（无需记忆 `Alt+Q`）。 |
+| **`👆 自动 HDR: 关` / `🤖 自动 HDR: 开`** | 可选偏好开关（默认 **关**，防 SDR 桌面意外切屏；若开启则遇长视频 HDR 母带自动切 HDR，与托盘及控制中心 `[9]` 实时同步）。 |
+| **`🔄 一键重启 Netflix 恢复 4K 硬件加速`** | 仅当 Edge GPU 进程崩溃降级时自动浮现：专为无地址栏 Netflix PWA 设计，一键恢复满血硬件加速并回到当前剧集。 |
+| *(可选)* `Ctrl + Alt + H` / `Alt + Q` | 保留给键盘发烧友的可选热键（日常无需使用）。 |
 
 ### 2.3 控制中心 (`Netflix_4K_控制中心.cmd`) 菜单与命令行
-双击 **`Netflix_4K_控制中心.cmd`** 打开中文交互式面板（选项 `[1] ~ [8]`），或直接在任意目录调用命令行：
+双击 **`Netflix_4K_控制中心.cmd`** 打开中文交互式面板（选项 `[1] ~ [9]`），或直接在任意目录调用命令行：
 ```bat
 Netflix_4K_控制中心.cmd --doctor
 Netflix_4K_控制中心.cmd --status
@@ -68,13 +69,13 @@ Netflix_4K_控制中心.cmd --test
 
 ## 3. 全平台观影联动策略速查
 
-| 平台 / 播放器场景 | 自动识别与联动行为 | 最佳画质 / 音质体验 |
+| 平台 / 播放器场景 | 默认傻瓜式联动行为（零快捷键 · 防意外黑屏 · 一键开启 · 看完自动回 SDR） | 最佳画质 / 音质体验 |
 | :--- | :--- | :--- |
-| **Netflix（有 HDR / 杜比母带）** | 详情页与播放页提示 HDR 母带 → 点击 `⚡ 一键开启系统 HDR` 建立租约 → 追剧切集保持 → **退出 `/watch` 或关窗自动回 SDR** | `3840×2160` 4K HDR10 (`hevc-hdr-main10-L51`) + `768 kbps` Dolby Atmos / `640 kbps` 5.1 |
-| **Netflix（仅 4K SDR / 1080p SDR 母带）** | 详情页自动标明 `仅 4K SDR (无HDR母带)`；原生 SDR 桌面下直出纯正伽马与纯黑 | `3840×2160` 10-bit SDR (`hevc-main10-L51`) |
-| **YouTube / Bilibili（4K HDR10 / 真彩 HDR / 杜比）** | `Streaming_HDR_Assistant` 自动探测 `SMPTEST2084` / `HLG` / B站 `125/126` 母带，提示一键开 HDR（保留当前播放秒数续播），**退回普通视频或关页自动回 SDR** | YouTube `4K60 HDR (VP9.2 / AV1 10-bit)` · B站 `4K 真彩 HDR / 杜比视界 & 全景声` |
-| **腾讯视频 / 夸克网盘（`臻彩MAX` / `10-bit SDR`）** | 网页端与桌面进程感知识别 `BT.709 SDR`：若存在上一段观影遗留的 HDR 租约，**自动退回原生 SDR 防暗部发灰** | 原生 SDR 桌面通透直出高码率 10-bit SDR |
-| **本地播放器（Media Player / PotPlayer / MPV / VLC）** | 纯标准库二进制嗅探 `.mkv` (`EBML Colour PQ/HLG`) 与 `.mp4` (`colr nclx / dvcC`) 头：遇真 HDR 原盘在 SDR 桌面弹出托盘轻提示，点通知或按 `Ctrl+Alt+H` 即开 HDR，**关播放器自动回 SDR** | 满血本地 4K HDR10 / 杜比视界硬解直通 |
+| **Netflix（有 HDR / 杜比母带）** | SDR 桌面不擅自黑屏，浮现 **`⚡ 一键开启 HDR`** 鼠标按钮 → 点击即开 HDR 并自动刷新 → 追剧切集保持 → **退出 `/watch` 或关窗自动回 SDR**（亦可选开启自动开 HDR） | `3840×2160` 4K HDR10 (`hevc-hdr-main10-L51`) + `768 kbps` Dolby Atmos / `640 kbps` 5.1 |
+| **Netflix（仅 4K SDR / 1080p SDR 母带）** | 原生 SDR 桌面直接满血播放；若携上一部观影 HDR 租约切入纯 SDR 影片，**自动退回原生 SDR 桌面防发灰** | `3840×2160` 10-bit SDR (`hevc-main10-L51`) |
+| **YouTube / Bilibili（4K HDR10 / 真彩 HDR / 杜比）** | 探测到 `SMPTEST2084` / `HLG` / B站 `125/126` 母带时高亮浮现 **`⚡ 一键开启系统 HDR`**（保留播放秒数续播），**退回普通视频或关页自动回 SDR** | YouTube `4K60 HDR (VP9.2 / AV1 10-bit)` · B站 `4K 真彩 HDR / 杜比视界 & 全景声` |
+| **腾讯视频 / 夸克网盘（`臻彩MAX` / 原盘弹窗）** | 夸克 HDR 原盘弹窗提供一键开 HDR、关弹窗自动回 SDR；遇腾讯 `臻彩MAX` 等 `BT.709 10-bit SDR` **自动退回原生 SDR 防发灰** | 原生 SDR 通透直出 10-bit SDR · HDR 原盘直通 |
+| **本地播放器（Media Player / PotPlayer / MPV / VLC）** | 二进制嗅探 `.mkv` / `.mp4` 头：SDR 桌面遇真 HDR 原盘弹出托盘轻提示，点通知/托盘即开 HDR 并绑定播放器进程，**关播放器 2.5 秒自动还原原生 SDR** | 满血本地 4K HDR10 / 杜比视界硬解直通 |
 | **UU远程 (`GameViewerService`) 日常远控** | 普通物理桌面远控采用 `IDXGIOutputDuplication` 采集，停用 `ROOT\DISPLAY` 虚拟显卡后仍 24/7 随时可连 | 与 Netflix 4K `SL3000` 零冲突共存 |
 
 ---
@@ -83,7 +84,7 @@ Netflix_4K_控制中心.cmd --test
 
 1. **Windows 10 `mfsvr.dll` 双向 DComp 硬件保护竞态闭合（纯网页渲染器精确隔离）**：
    - Windows 10 `mfsvr.dll` 在 `SL3000` 硬件保护重建阶段存在双向死锁：目标矩形过晚到达触发 `0x887A0001`，DComp 表面过早请求触发 `0x8007139F`。
-   - `Companion v4.0` 严格跳过 `MF_CDM`、`GPU`、`Browser` 以及所有 `--extension-process` 浏览器扩展进程（零无效系统调用、零扩展唤醒日志噪音），仅在 `RENDERER_WEB` 网页渲染进程的 `msedge.dll` `.text` 尾部对齐填充区写入 192 字节双跳板（写后立即恢复 `0x20 PAGE_EXECUTE_READ`）：**Hook #1 (`OnVideoNaturalSizeChange`)** 预置 `64×36` 哨兵矩形消除 `0x887A0001`；**Hook #2 (`InitializeDCOMP`)** 单次延迟 `200 ms` 消除 `0x8007139F` 并重装 `[+0x84]=0` 确保真实窗口尺寸零延迟同步。
+   - `Companion v4.1` 严格跳过 `MF_CDM`、`GPU`、`Browser` 以及所有 `--extension-process` 浏览器扩展进程（零无效系统调用、零扩展唤醒日志噪音），仅在 `RENDERER_WEB` 网页渲染进程的 `msedge.dll` `.text` 尾部对齐填充区写入 192 字节双跳板（写后立即恢复 `0x20 PAGE_EXECUTE_READ`）：**Hook #1 (`OnVideoNaturalSizeChange`)** 预置 `64×36` 哨兵矩形消除 `0x887A0001`；**Hook #2 (`InitializeDCOMP`)** 单次延迟 `200 ms` 消除 `0x8007139F` 并重装 `[+0x84]=0` 确保真实窗口尺寸零延迟同步。
 2. **零版本锁定 PE64 动态特征码引擎**：
    - 通过 `mmap` 动态扫描当前渲染进程加载的 `msedge.dll` `.text` / `.pdata` / `.rdata`，自动推导全部 7 处锚点 RVA 与结构体偏移（冷扫 `~250 ms`，`rva_cache.json` 命中 `<0.3 ms`），Edge 静默更新后零重启自动适配。
 3. **跨平台安全回环控制桥 (`127.0.0.1:18924`) 与防抖租约状态机 (`HdrLeaseManager`)**：
@@ -107,7 +108,7 @@ Netflix_4K_控制中心.cmd --test
 ```bat
 python -B tools\build_portable_release.py
 ```
-生成的便携包位于 `dist\Netflix-4K-HDR-Fix-v4.0-Portable-Win10-x64.zip`（含 `.sha256` 校验文件与 `一键安装部署_Install.cmd`），在任何 Windows 10/11 x64 电脑解压即可直接运行，无需安装 Python。
+生成的便携包位于 `dist\Netflix-4K-HDR-Fix-v4.1-Portable-Win10-x64.zip`（含 `.sha256` 校验文件与 `一键安装部署_Install.cmd`），在任何 Windows 10/11 x64 电脑解压即可直接运行，无需安装 Python。
 
 ### 5.3 任意盘符自由搬迁
 所有脚本均采用 `%~dp0` / `SCRIPT_DIR` 动态相对路径：将文件夹**整体移动**到任意新路径（如 `D:\Apps\Netflix-4K-HDR-Fix\`）后，双击一次新目录下的 **`Netflix_4K_控制中心.cmd`** 按 **`4`** 回车，即可自动将计划任务与登录自启重绑至新位置。
@@ -146,12 +147,12 @@ python -B tests\verify_live_deployment.py --probe-json
 | **Gate 1** | **全工作区与 `git log -p` 历史隐私脱敏门禁**：扫描所有追踪文件与完整 Git 提交历史，断言 `0` 个人路径、邮箱或特定硬件型号残留。 |
 | **Gate 2** | **编码、无 BOM、零 `__pycache__` 与批处理纯 ASCII 头门禁**：断言全部文本为无 BOM UTF-8、`0` 字节码残留、`.cmd` 在 `chcp 65001` 前为纯 7-bit ASCII。 |
 | **Gate 3** | **PE64 动态特征码、偏移位移 (`+8 disp32`) x64 跳板硬件实跑、`--extension-process` 隔离与缓存基准**：断言 `L1 < 0.5 ms`、`L2 < 5 ms`。 |
-| **Gate 4** | **24 线程并发回环 HTTP 模糊测试与 5 层防 CSRF / PNA 安全压测**：覆盖全白名单 Origin、恶意 Origin/DNS 重绑定拦截、越界 JSON/路径穿越拦截，断言 `0` 异常、`0` 死锁、连接信号量精确归位 `16`。 |
-| **Gate 5** | **`HdrLeaseManager` 8 场景穷举状态机矩阵**：验证 `90s` 播前预热、`22s` 观影心跳、`18s` 追剧切集零掉 SDR、`3.5s` `sdr_override` 快退、托盘手动转网页接管、播放器进程退出 `2.5s` 回退及手动 `Win+Alt+B` 互不干扰。 |
+| **Gate 4** | **24 线程并发回环 HTTP 模糊测试、`POST /prefs` 持久化与 5 层防 CSRF / PNA 安全压测**：覆盖全白名单 Origin、`auto_enable_hdr` 偏好持久化、恶意 Origin/DNS 重绑定拦截、越界 JSON/路径穿越拦截，断言 `0` 异常、`0` 死锁、连接信号量精确归位 `16`。 |
+| **Gate 5** | **`HdrLeaseManager` 与本地播放器全自动 Autopilot 9 场景穷举矩阵**：验证 `90s` 播前预热、`22s` 观影心跳、`18s` 追剧切集零掉 SDR、`3.5s` `sdr_override` 快退、托盘转网页接管、**本地 HDR 原盘单次自动开 HDR + 关播放器 `2.5s` 自动回 SDR** 及手动 `Win+Alt+B` 互不干扰。 |
 | **Gate 6** | **二进制媒体容器 HDR 嗅探语料库与延迟基准**：覆盖前置 `moov`、64 位 `largesize == 1` 后置 `moov` `O(1)` 跳转、`dvhe`/`dvcC` 杜比视界、`vp09`/`vpcC`、MKV EBML PQ/HLG/SDR/杜比及畸形截断输入，断言单文件 `< 2 ms`。 |
 | **Gate 7** | **Win32 GDI / USER 句柄零泄漏与轮询微基准**：`GetGuiResources` 验证 100 轮动态托盘 `HICON` 创建销毁句柄净增严格为 `0`；`10,000` 次进程分类 `< 60 ms`，空闲本地播放器轮询 `< 1 ms`。 |
 | **Gate 8** | **虚拟显卡 3 层 `PCI\*` 物理显卡硬锁与 `pnputil` 负向拦截门禁**：验证多厂商物理总线硬锁与未知驱动默认闭锁保护。 |
-| **Gate 9** | **`Netflix_Win10_4K_HDR_Fix.user.js` (`v3.0.2`) Node `vm` 功能与热路径基准**：验证单例守卫、旧存储迁移、旧版 DOM 驱逐、HDR 租约全生命周期与 `pagehide` `keepalive` 释放，断言 `2,000` 次 `JSON.parse < 30 ms`。 |
-| **Gate 10** | **`Streaming_HDR_Assistant.user.js` (`v1.0.1`) Node `vm` 功能与零克隆基准**：验证 YouTube `SMPTEST2084` 带秒数续播、B站 `125/126` + 全景声 + SPA 脏状态失效、腾讯 `臻彩MAX` `sdr_override` 去重、夸克弹窗关闭释放，断言 `2,000` 次分片 `fetch` `0` 响应克隆且 `< 25 ms`。 |
+| **Gate 9** | **`Netflix_Win10_4K_HDR_Fix.user.js` (`v3.1.0`) Node `vm` 全自动与热路径基准**：验证启动自动清除历史 `nf4k_range_pref=force_sdr` 陷阱、`/watch` 真 HDR 全自动开 HDR 单次防死循环、外部切 HDR 免 `F5` 自动刷新、纯鼠标点击 `📊 详情` / `🤖 自动 HDR` 胶囊与 `2,000` 次 `JSON.parse < 30 ms`。 |
+| **Gate 10** | **`Streaming_HDR_Assistant.user.js` (`v1.1.0`) Node `vm` 全自动与零克隆基准**：验证 YouTube `/watch` HDR10 全自动开 HDR 带 `?t=95s` 续播防死循环、`/shorts/` 短视频智能排除、纯鼠标胶囊交互、B站 `125/126` + 全景声 + SPA 脏状态失效、腾讯 `臻彩MAX` `sdr_override` 去重、夸克弹窗关闭释放，断言 `2,000` 次分片 `fetch` `0` 响应克隆且 `< 25 ms`。 |
 | **Gate 11** | **官方签名嵌入式 Python 便携打包端到端门禁** (`tools/build_portable_release.py --self-test`)：验证 PE64 `Authenticode` 签名目录、`._pth` 隔离、隐私闭锁拦截与确定性 `.zip` 归档。 |
 | **Gate 12** | **慢速 CDN (`>3.5s` ~ `12s`) 4K UHD 书签续播混沌门禁 (`D7353-5101` 防护)**：验证 `topRoot` 在 `3.6s`、`6.5s` (`GATE:MOOF`)、`7.2s` (Akira 接管) 及 `12s` 长缓冲全周期保持 `videoElementInDom === true`，并在 `MediaSource` 关闭/异常后的 `5s` 巡检中无残留回收。 |

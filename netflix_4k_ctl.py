@@ -65,7 +65,7 @@ except Exception:
 import netflix_win10_dcomp_companion as companion
 import toggle_virtual_displays as vdisp
 
-CTL_VERSION = "v4.0"
+CTL_VERSION = "v4.1"
 MUTEX_NAME = "Local\\NetflixWin10DcompCompanionDaemonMutex"
 AUTORUN_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 AUTORUN_VALUE_NAME = "NetflixWin10DcompCompanion"
@@ -1642,7 +1642,7 @@ def action_install_userscripts() -> int:
     print("=== [浏览器双油猴脚本一键安装 / 更新] ===")
     comp_info = probe_companion_and_autorun()
     if not comp_info.get("http_api_online"):
-        print("  后台 :18924 接口未在线，正在先启动 Companion v4.0 守护进程…")
+        print(f"  后台 :18924 接口未在线，正在先启动 Companion {companion.COMPANION_VERSION} 守护进程…")
         rc = action_restart_companion()
         if rc != 0:
             return rc
@@ -1650,13 +1650,44 @@ def action_install_userscripts() -> int:
     if ok:
         print(
             "  [已打开] 已在 Microsoft Edge 打开以下 2 个油猴脚本安装/更新标签页：\n"
-            "    1. Netflix_Win10_4K_HDR_Fix.user.js (v3.0.2 — Netflix 4K HDR10 + Atmos + 退出自动回 SDR)\n"
-            "    2. Streaming_HDR_Assistant.user.js  (v1.0.1 — YouTube / B站 / 腾讯 / 夸克 跨平台 HDR 助手)\n"
+            "    1. Netflix_Win10_4K_HDR_Fix.user.js (v3.1.0 — Netflix 4K HDR10 + Atmos + 纯鼠标一键切 HDR / 看完自动回 SDR)\n"
+            "    2. Streaming_HDR_Assistant.user.js  (v1.1.0 — YouTube / B站 / 腾讯 / 夸克 跨平台一键 HDR 助手)\n"
             "  请在弹出的 Tampermonkey 页面点击「安装 / 更新」（如先前装过旧版 v2.x 脚本，可在扩展面板将其关闭或删除）。"
         )
         return 0
     print("[错误] 无法自动拉起 Edge，请手动将目录中的两个 .user.js 拖入 Tampermonkey 面板。")
     return 1
+
+
+def action_toggle_autopilot_hdr() -> int:
+    prefs = companion.load_companion_prefs()
+    new_val = not bool(prefs.get("auto_enable_hdr", False))
+    prefs["auto_enable_hdr"] = new_val
+    companion.save_companion_prefs(prefs)
+    synced_live = False
+    try:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{companion.DEFAULT_HTTP_PORT}/prefs",
+            data=json.dumps({"auto_enable_hdr": new_val}).encode("utf-8"),
+            headers={
+                "Origin": companion.ALLOWED_NETFLIX_ORIGIN,
+                "X-Netflix-4K-Companion": "v4",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=0.6) as resp:
+            synced_live = resp.status == 200
+    except Exception:
+        synced_live = False
+    state_str = (
+        "已开启 (看 HDR 片自动开 HDR10 · 看完自动还原 SDR)"
+        if new_val
+        else "已关闭 (默认推荐：SDR 桌面不自动闪黑，画面浮现鼠标一键切 HDR 按钮 · 看完自动回 SDR)"
+    )
+    sync_tag = " · 已实时同步至后台守护与系统托盘" if synced_live else ""
+    print(f"[成功] 看 HDR 片自动切换模式: {state_str}{sync_tag}")
+    return 0
 
 
 def action_run_regression_suite() -> int:
@@ -1730,14 +1761,16 @@ def print_status_header(st: dict) -> None:
     else:
         disp_str = "未检测到活跃物理显示器"
 
+    prefs_now = companion.load_companion_prefs()
+    auto_hdr_tag = "自动开HDR=开启" if prefs_now.get("auto_enable_hdr", False) else "一键切HDR模式(默认防闪黑)"
     if comp["mutex_held"]:
         comp_str = (
             f"运行中 (PID={comp['daemon_pids']} · Edge {edge['edge_version']} · "
             f"已热补丁 {rs['patched_2hook']}/{rs['renderers_total']} 渲染进程 · "
-            f"自启={'正常' if comp['autorun_ok'] else '待修复'})"
+            f"{auto_hdr_tag} · 自启={'正常' if comp['autorun_ok'] else '待修复'})"
         )
     else:
-        comp_str = "未运行 (请按 [4] 启动守护进程)"
+        comp_str = f"未运行 ({auto_hdr_tag} · 请按 [4] 启动守护进程)"
 
     print("==============================================================================")
     print(f"  Netflix 4K HDR10 控制中心 {CTL_VERSION} (Windows 10 PlayReady SL3000 硬件直通套件)")
@@ -1753,18 +1786,22 @@ def run_interactive_menu(no_elevate: bool = False) -> int:
         print()
         st = collect_fast_status()
         print_status_header(st)
+        auto_on = bool(companion.load_companion_prefs().get("auto_enable_hdr", False))
         print("  [1] 切换至「Netflix 4K 观影模式」     (停用虚拟显卡防 MultiGpu + UU远程普通远控仍可用)")
         print("  [2] 切换至「虚拟显示器 / 模拟器模式」 (需使用 UU远程隐私虚拟屏或 MuMu 时启用)")
         print("  [3] 一键全面体检 (--doctor)           (0.6秒检测 8 大底层 DRM/HDR/托盘/扩展隔离指标)")
         print("  [4] 重启 / 升级后台守护与系统托盘     (PT0S 永不限时任务 + 托盘图标 + 退出自动回 SDR)")
         print("  [5] 一键切换系统 HDR10 / SDR 模式     (零弹窗直切显示器 HDR 状态)")
         print("  [6] 一键重启 Netflix / Edge 恢复 4K   (解除 GPU 崩溃降级并开启防降级锁，免地址栏)")
-        print("  [7] 一键安装 / 更新浏览器双油猴脚本   (Netflix SL3000 核心脚本 + 跨平台流媒体 HDR 助手)")
+        print("  [7] 一键安装 / 更新浏览器双油猴脚本   (Netflix SL3000 v3.1.0 + 跨平台 HDR 助手 v1.1.0)")
         print("  [8] 运行全栈离线回归自检 (--test)     (验证机器码/RVA/HDR租约/容器嗅探/脱敏与打包门禁)")
+        print(
+            f"  [9] 切换「看 HDR 片全自动开 HDR」     (当前: {'开启 — 遇HDR片自动切屏' if auto_on else '关闭[默认] — 不自动闪黑，提供鼠标一键切HDR按钮'})"
+        )
         print("  [0] 退出控制中心")
         print("------------------------------------------------------------------------------")
         try:
-            choice = input("请输入选项 [0-8]: ").strip().lower()
+            choice = input("请输入选项 [0-9]: ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             print("\n已退出控制中心。")
             return 0
@@ -1797,8 +1834,10 @@ def run_interactive_menu(no_elevate: bool = False) -> int:
             action_install_userscripts()
         elif choice == "8":
             action_run_regression_suite()
+        elif choice == "9":
+            action_toggle_autopilot_hdr()
         else:
-            print("[提示] 无效选项，请输入 0 ~ 8。")
+            print("[提示] 无效选项，请输入 0 ~ 9。")
 
 
 def main() -> int:

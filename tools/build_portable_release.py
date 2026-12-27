@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Netflix 4K HDR10 Windows 10/11 Suite — Standalone Portable Release Builder (v4.0)
+Netflix 4K HDR10 Windows 10/11 Suite — Standalone Portable Release Builder (v4.1)
 =================================================================================
 Zero-dependency pure-Python-stdlib builder that packages the project alongside the
 official Python Software Foundation Authenticode-signed Windows Embeddable Package
@@ -61,8 +61,8 @@ for _stream in (sys.stdout, sys.stderr):
         except Exception:
             pass
 
-BUILDER_VERSION = "v4.0"
-RELEASE_VERSION = "v4.0"
+BUILDER_VERSION = "v4.1"
+RELEASE_VERSION = "v4.1"
 BUNDLE_NAME = f"Netflix-4K-HDR-Fix-{RELEASE_VERSION}-Portable-Win10-x64"
 DEFAULT_PYTHON_VERSION = "3.12.10"
 DEFAULT_EMBED_URL_TEMPLATE = (

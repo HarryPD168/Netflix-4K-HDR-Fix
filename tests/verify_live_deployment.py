@@ -9,7 +9,7 @@ post-deployment auditor inspecting the actual Windows 10/11 workstation and runn
      - Verifies live `pythonw.exe` / `python.exe --daemon` PID is running.
      - Verifies `\NetflixWin10DcompCompanion` Scheduled Task is registered with `PT0S` (unlimited uptime).
      - Verifies real Win32 System Tray window (`FindWindowW("Netflix4KCompanionTrayWnd_<pid>", None)`).
-     - Verifies `127.0.0.1:18924/status` is online (`v4.0`) and `/userscripts/*` HTTP responses + Edge
+     - Verifies `127.0.0.1:18924/status` is online (`v4.1`) and `/userscripts/*` HTTP responses + Edge
        `extension://` CORS headers match on-disk `.user.js` SHA-256 digests byte-for-byte.
   2. Live Edge Process Isolation & 2-Hook DComp Memory Patch Verification:
      - Verifies `100%` of initialized `RENDERER_WEB` processes are `PATCHED_V3` with strict `0x20`
@@ -20,7 +20,7 @@ post-deployment auditor inspecting the actual Windows 10/11 workstation and runn
      - Scans committed `MEM_PRIVATE` `PAGE_READWRITE` regions of live `RENDERER_WEB` PIDs for active
        Netflix sessions (`nf4k-sl3000-diag-pill`, `MKSA3000_OK`, `SL3000_OK`, `GATE:MOOF`, `LIVE:3840x2160`,
        `MediaFoundationRenderer`, `kPlaying`).
-     - Extracts exact active Userscript version(s) in live Edge RAM (`v3.0.2` vs stale `v3.0.0`/`v3.0.1`)
+     - Extracts exact active Userscript version(s) in live Edge RAM (`v3.1.0` vs stale `v3.0.x`)
        and scans for live playback failure signatures (`[PlayerError #...]`, `ERR:CADMIUM:<CODE>`,
        `"videoElementInDom":false`, `"error":"kOnPlaybackError"`).
      - Fails closed (`exit 2`) when `--require-updated-ram` is specified and any stale userscript version
@@ -255,6 +255,7 @@ def verify_layer1_daemon_tray_and_loopback(port: int = companion.DEFAULT_HTTP_PO
         "tray_hwnd_alive": any_tray_alive,
         "http_status_online": status_ok,
         "http_version": status_payload.get("version"),
+        "auto_enable_hdr": (status_payload.get("hdr_lease") or {}).get("auto_enable_hdr"),
         "http_error": status_err or None,
         "userscripts": userscript_parity,
     }
@@ -639,7 +640,7 @@ def run_live_verification(require_updated_ram: bool = False, probe_json: bool = 
     layer2 = verify_layer2_edge_renderers_and_isolation()
 
     nf_disk_ver = (
-        layer1["userscripts"].get("Netflix_Win10_4K_HDR_Fix.user.js", {}).get("disk_version") or "3.0.2"
+        layer1["userscripts"].get("Netflix_Win10_4K_HDR_Fix.user.js", {}).get("disk_version") or "3.1.0"
     )
     layer3 = verify_layer3_live_netflix_ram(layer2["web_renderers"], expected_nf_version=nf_disk_ver)
 
@@ -661,7 +662,7 @@ def run_live_verification(require_updated_ram: bool = False, probe_json: bool = 
         print(json.dumps(report, indent=2, ensure_ascii=False))
     else:
         print("==============================================================================")
-        print("  Netflix 4K HDR Suite v4.0 — Real Post-Deployment Live Workstation & RAM Audit")
+        print("  Netflix 4K HDR Suite v4.1 — Real Post-Deployment Live Workstation & RAM Audit")
         print("==============================================================================")
         l1_tag = "PASS" if layer1["ok"] else "FAIL"
         print(
@@ -669,7 +670,8 @@ def run_live_verification(require_updated_ram: bool = False, probe_json: bool = 
             f"  - Daemon PIDs      : {layer1['daemon_pids']} | PT0S Task={layer1['scheduled_task_pt0s']} "
             f"(autorun={layer1['autorun_configured']})\n"
             f"  - Win32 Tray HWND  : {layer1['tray_windows']}\n"
-            f"  - Loopback :18924  : online={layer1['http_status_online']} (version={layer1['http_version']})"
+            f"  - Loopback :18924  : online={layer1['http_status_online']} "
+            f"(version={layer1['http_version']}, auto_enable_hdr={layer1['auto_enable_hdr']})"
         )
         for us_nm, us_inf in layer1["userscripts"].items():
             print(
@@ -736,8 +738,8 @@ def run_live_verification(require_updated_ram: bool = False, probe_json: bool = 
                         print(f"      PlayerError Dump  : {pe}")
             if layer3["stale_version_pids"] or layer3["error_contaminated_pids"]:
                 print(
-                    "  [ACTION] Click 'Update' in the Tampermonkey v3.0.2 tab (or run `--install-userscripts`), "
-                    "then press F5 in Netflix PWA to load v3.0.2 into renderer RAM."
+                    f"  [ACTION] Click 'Update' in the Tampermonkey {layer3['expected_userscript_version']} tab "
+                    f"(or run `--install-userscripts`), then reload Netflix PWA to load {layer3['expected_userscript_version']} into renderer RAM."
                 )
 
         print("------------------------------------------------------------------------------")
