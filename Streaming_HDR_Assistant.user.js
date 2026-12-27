@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Windows 10 Streaming 4K HDR & SDR-Protect Assistant
 // @namespace    https://github.com/HarryPD168/Netflix-4K-HDR-Fix
-// @version      1.1.0
+// @version      1.1.1
 // @description  Zero-shortcut Smart HDR10 / Dolby Autopilot, automatic SDR desktop restore on exit, zero-F5 seamless reload, and 10-bit SDR washout protection for YouTube, Bilibili, Tencent Video (v.qq.com), and Quark Cloud Drive (pan.quark.cn)
 // @match        https://www.youtube.com/*
 // @match        https://m.youtube.com/*
@@ -23,9 +23,9 @@
 
     const win = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
     if (win.__WIN10_STREAMING_HDR_ASSISTANT__) return;
-    win.__WIN10_STREAMING_HDR_ASSISTANT__ = "v1.1.0";
+    win.__WIN10_STREAMING_HDR_ASSISTANT__ = "v1.1.1";
 
-    const VERSION = "v1.1.0";
+    const VERSION = "v1.1.1";
     const COMPANION_API_BASE = "http://127.0.0.1:18924";
     const COMPANION_HEADER_NAME = "X-Netflix-4K-Companion";
     const COMPANION_HEADER_VALUE = "v3";
@@ -979,7 +979,7 @@
                 }
             }
 
-            return callCompanion("/hdr", "POST", payload, 5000, false).then((res) => {
+            return callCompanion("/hdr", "POST", payload, 9500, false).then((res) => {
                 hdrSwitchInFlight = false;
                 if (res && res.ok) {
                     companionOnline = true;

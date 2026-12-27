@@ -3730,25 +3730,196 @@ def _create_badge_hicon(bg_rgb: tuple[int, int, int], text2: str, accent_dot_rgb
         gdi32.DeleteObject(hbm_color)
 
 
-def open_userscript_install_tabs(port: int = DEFAULT_HTTP_PORT) -> bool:
+_CHROMIUM_USERSCRIPT_EXT_IDS = (
+    "dhdgffkkebhmkfjojejmpbldmpobfkfo",  # Tampermonkey (Chrome Web Store)
+    "iikmkjmpaadaobahmlepeloendndfphd",  # Tampermonkey (Edge Add-ons)
+    "gcalenpjmijncebpfijmoaglllgpjagf",  # Tampermonkey Beta
+    "hdokiejnpimakedhajhdlcegeplioahd",  # Violentmonkey
+    "jinjaccalgkegednnccohejagnlnfdag",  # Violentmonkey (Chrome Web Store)
+)
+_FIREFOX_USERSCRIPT_XPI_NAMES = (
+    "firefox@tampermonkey.net.xpi",
+    "{aecec67f-0d10-4fa7-b7c7-609a2db280cf}.xpi",  # Violentmonkey
+    "{e4a8a97b-f2ed-450b-b12d-ee082ba24781}.xpi",  # Greasemonkey
+)
+
+
+def _resolve_browser_exe_path(exe_name: str, fallback_paths: tuple[str, ...]) -> str | None:
+    for root_hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for subkey in (
+            rf"Software\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}",
+            rf"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}",
+        ):
+            try:
+                with winreg.OpenKey(root_hive, subkey) as k:
+                    val, _ = winreg.QueryValueEx(k, "")
+                    cand = str(val or "").strip().strip('"')
+                    if cand and os.path.isfile(cand):
+                        return os.path.abspath(cand)
+            except OSError:
+                continue
+    for raw_p in fallback_paths:
+        cand = os.path.expandvars(raw_p)
+        if os.path.isfile(cand):
+            return os.path.abspath(cand)
+    return None
+
+
+def _chromium_user_data_has_userscript_ext(user_data_dir: str) -> bool:
+    base = os.path.expandvars(user_data_dir)
+    if not os.path.isdir(base):
+        return False
+    for ext_id in _CHROMIUM_USERSCRIPT_EXT_IDS:
+        if glob.glob(os.path.join(base, "*", "Extensions", ext_id)):
+            return True
+    return False
+
+
+def _firefox_profiles_have_userscript_ext() -> bool:
+    ff_profiles = os.path.expandvars(r"%APPDATA%\Mozilla\Firefox\Profiles")
+    if not os.path.isdir(ff_profiles):
+        return False
+    for xpi_name in _FIREFOX_USERSCRIPT_XPI_NAMES:
+        if glob.glob(os.path.join(ff_profiles, "*", "extensions", xpi_name)):
+            return True
+    return False
+
+
+def discover_userscript_browsers() -> dict:
+    """
+    Discovers installed browsers and routes the appropriate userscripts to each:
+      - Microsoft Edge: receives BOTH `Netflix_Win10_4K_HDR_Fix.user.js` + `Streaming_HDR_Assistant.user.js`
+      - Chrome / Firefox / Brave / Vivaldi: when Tampermonkey/Violentmonkey is installed in their profile,
+        automatically receives `Streaming_HDR_Assistant.user.js` (cross-platform HDR10 / SDR-protect assistant).
+    """
+    targets: list[dict] = []
+    skipped_no_ext: list[dict] = []
+
     msedge = discover_msedge_exe_path()
-    urls = [f"http://127.0.0.1:{port}/userscripts/{fn}" for fn in SERVABLE_USERSCRIPTS]
-    try:
-        if msedge:
-            subprocess.Popen(
-                [msedge, *urls],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                close_fds=True,
-                creationflags=DETACHED_PROCESS_FLAG | CREATE_NEW_PROCESS_GROUP_FLAG,
-            )
+    if msedge:
+        targets.append(
+            {
+                "id": "edge",
+                "name": "Microsoft Edge",
+                "exe": msedge,
+                "scripts": list(SERVABLE_USERSCRIPTS),
+                "has_userscript_ext": _chromium_user_data_has_userscript_ext(
+                    r"%LOCALAPPDATA%\Microsoft\Edge\User Data"
+                ),
+            }
+        )
+
+    secondary_specs = (
+        (
+            "chrome",
+            "Google Chrome",
+            "chrome.exe",
+            (
+                r"%ProgramFiles%\Google\Chrome\Application\chrome.exe",
+                r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe",
+                r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe",
+            ),
+            "chromium",
+            r"%LOCALAPPDATA%\Google\Chrome\User Data",
+        ),
+        (
+            "firefox",
+            "Mozilla Firefox",
+            "firefox.exe",
+            (
+                r"%ProgramFiles%\Mozilla Firefox\firefox.exe",
+                r"%ProgramFiles(x86)%\Mozilla Firefox\firefox.exe",
+            ),
+            "firefox",
+            "",
+        ),
+        (
+            "brave",
+            "Brave",
+            "brave.exe",
+            (
+                r"%ProgramFiles%\BraveSoftware\Brave-Browser\Application\brave.exe",
+                r"%LOCALAPPDATA%\BraveSoftware\Brave-Browser\Application\brave.exe",
+            ),
+            "chromium",
+            r"%LOCALAPPDATA%\BraveSoftware\Brave-Browser\User Data",
+        ),
+        (
+            "vivaldi",
+            "Vivaldi",
+            "vivaldi.exe",
+            (
+                r"%LOCALAPPDATA%\Vivaldi\Application\vivaldi.exe",
+                r"%ProgramFiles%\Vivaldi\Application\vivaldi.exe",
+            ),
+            "chromium",
+            r"%LOCALAPPDATA%\Vivaldi\User Data",
+        ),
+    )
+
+    cross_platform_only = ["Streaming_HDR_Assistant.user.js"]
+    for bid, bname, exe_nm, fb_paths, engine, ud_dir in secondary_specs:
+        exe_p = _resolve_browser_exe_path(exe_nm, fb_paths)
+        if not exe_p:
+            continue
+        has_ext = (
+            _firefox_profiles_have_userscript_ext()
+            if engine == "firefox"
+            else _chromium_user_data_has_userscript_ext(ud_dir)
+        )
+        entry = {
+            "id": bid,
+            "name": bname,
+            "exe": exe_p,
+            "scripts": list(cross_platform_only),
+            "has_userscript_ext": has_ext,
+        }
+        if has_ext:
+            targets.append(entry)
         else:
+            skipped_no_ext.append(entry)
+
+    return {"targets": targets, "skipped_no_tampermonkey": skipped_no_ext}
+
+
+def open_userscript_install_tabs_detailed(port: int = DEFAULT_HTTP_PORT) -> dict:
+    disc = discover_userscript_browsers()
+    targets = disc["targets"]
+    launched: list[dict] = []
+
+    if targets:
+        for t in targets:
+            urls = [f"http://127.0.0.1:{port}/userscripts/{fn}" for fn in t["scripts"]]
+            try:
+                subprocess.Popen(
+                    [t["exe"], *urls],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    close_fds=True,
+                    creationflags=DETACHED_PROCESS_FLAG | CREATE_NEW_PROCESS_GROUP_FLAG,
+                )
+                launched.append({**t, "urls": urls})
+            except Exception:
+                continue
+    else:
+        urls = [f"http://127.0.0.1:{port}/userscripts/{fn}" for fn in SERVABLE_USERSCRIPTS]
+        try:
             for u in urls:
                 shell32.ShellExecuteW(None, "open", u, None, None, 1)
-        return True
-    except Exception:
-        return False
+            launched.append({"id": "default", "name": "系统默认浏览器", "exe": "", "scripts": list(SERVABLE_USERSCRIPTS), "urls": urls})
+        except Exception:
+            pass
+
+    return {
+        "ok": len(launched) > 0,
+        "launched": launched,
+        "skipped_no_tampermonkey": disc["skipped_no_tampermonkey"],
+    }
+
+
+def open_userscript_install_tabs(port: int = DEFAULT_HTTP_PORT) -> bool:
+    return bool(open_userscript_install_tabs_detailed(port=port).get("ok"))
 
 
 class CompanionSystemTray:
@@ -4000,7 +4171,7 @@ class CompanionSystemTray:
             )
             user32.AppendMenuW(hmenu, MF_SEPARATOR, 0, None)
 
-            user32.AppendMenuW(hmenu, MF_STRING, IDM_INSTALL_USERSCRIPTS, "🌐 一鍵安裝 / 更新瀏覽器雙油猴腳本")
+            user32.AppendMenuW(hmenu, MF_STRING, IDM_INSTALL_USERSCRIPTS, "🌐 一鍵安裝 / 更新各瀏覽器油猴腳本 (Edge / Chrome / Firefox)")
             user32.AppendMenuW(hmenu, MF_STRING, IDM_RESTART_EDGE, "🚀 滿血重啟 Netflix / Edge (恢復硬體加速)")
             user32.AppendMenuW(hmenu, MF_STRING, IDM_RUN_DOCTOR, "🩺 執行 8 層全棧深度體檢 (--doctor)")
             user32.AppendMenuW(hmenu, MF_STRING, IDM_OPEN_CONTROL_CENTER, "🎛️ 打開控制中心交互面板")

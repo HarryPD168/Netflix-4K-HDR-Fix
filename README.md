@@ -31,8 +31,8 @@ Watching Netflix 4K on **Windows 10 or Windows 11** in Microsoft Edge (or the Ne
 | 浏览器 / 环境 | Netflix 4K HDR10 & 全景声 | YouTube / B站 / 腾讯 / 夸克（一键切 HDR & 看完自动回 SDR） | 说明 |
 | :--- | :--- | :--- | :--- |
 | **Microsoft Edge / Netflix 桌面应用**（Win10 & Win11） | **完整支持** | **完整支持** | 唯一内置微软官方 `PlayReady SL3000` 完整硬件 DRM 接口的 Chromium 浏览器，看 Netflix 4K 必选。 |
-| **Chrome / Brave / Vivaldi 等**（Win10 & Win11） | 不支持（最高 1080p） | **支持**（安装 `Streaming_HDR_Assistant.user.js` 即可） | Chrome 官方未内置微软闭源 PlayReady 模块（仅有软件级 Widevine L3），Netflix 服务器端硬性限制 1080p。 |
-| **Mozilla Firefox**（Win10 & Win11） | 暂未适配（建议使用 Edge） | **支持**（安装 `Streaming_HDR_Assistant.user.js` 即可） | 跨平台 HDR 切换与退出自动回 SDR 可直接在 Firefox 使用；Netflix 4K 硬件链路目前针对 Edge 深度适配。 |
+| **Chrome / Brave / Vivaldi 等**（Win10 & Win11） | 不支持（最高 1080p） | **支持**（一键安装会自动识别并弹出脚本页） | Chrome 官方未内置微软闭源 PlayReady 模块（仅有软件级 Widevine L3），Netflix 服务器端硬性限制 1080p。 |
+| **Mozilla Firefox**（Win10 & Win11） | 暂未适配（建议使用 Edge） | **支持**（一键安装会自动识别并弹出脚本页） | 跨平台 HDR 切换与退出自动回 SDR 可直接在 Firefox 使用；Netflix 4K 硬件链路目前针对 Edge 深度适配。 |
 | **本地播放器**（PotPlayer / 媒体播放器 / MPV / VLC） | — | **支持**（识别本地 MKV/MP4 HDR 原盘，关播放器自动回 SDR） | 无需装任何播放器插件，后台自动按文件头识别 HDR10 / 杜比视界原盘。 |
 
 ---
@@ -43,7 +43,7 @@ Watching Netflix 4K on **Windows 10 or Windows 11** in Microsoft Edge (or the Ne
 
 1. 前往 [**Releases 页面**](https://github.com/HarryPD168/Netflix-4K-HDR-Fix/releases/latest) 下载 **`Netflix-4K-HDR-Fix-v4.1-Portable-Win10-x64.zip`**，解压到电脑任意固定位置。
 2. 双击运行文件夹里的 **`一键安装部署_Install.cmd`**（会自动启动后台守护与右下角托盘图标，并按提示停用冲突的虚拟显示器）。
-3. 浏览器会自动弹出两个 Tampermonkey 脚本安装页，分别点一下 **「安装 / 更新」** 就完成了。
+3. 一键安装脚本会自动识别电脑上已装好 Tampermonkey 的浏览器（**Edge** 自动弹出两个脚本，**Chrome / Firefox** 等自动弹出跨平台 HDR 助手脚本），分别点一下 **「安装 / 更新」** 就完成了。
 
 > **如果你电脑上已经装了 Python 3.10+**：也可以直接 `git clone` 本仓库，双击 `Netflix_4K_控制中心.cmd`，按菜单依次输入 `4`（启动后台与自启）、`1`（停用虚拟显示器，如无虚拟屏可跳过）、`7`（安装双脚本）即可。
 
@@ -107,7 +107,7 @@ A：
 | `netflix_4k_ctl.py` | 8 项环境体检（`--doctor`）、状态查询（`--status`）、计划任务注册与油猴脚本安装引导。 |
 | `netflix_win10_dcomp_companion.py` | 后台守护进程：动态 PE64 扫描、网页渲染进程补丁、系统托盘、`127.0.0.1:18924` 接口与本地 MKV/MP4 HDR 头解析。 |
 | `Netflix_Win10_4K_HDR_Fix.user.js` | Netflix 前端脚本（`v3.1.1`）：4K HDR10 / Atmos 轨道协商、HDCP 2.2 切屏等待屏障、瞬态 `E100` 自愈与右上角鼠标胶囊。 |
-| `Streaming_HDR_Assistant.user.js` | 跨平台脚本（`v1.1.0`）：适配 YouTube、Bilibili、腾讯视频网页版与夸克网盘网页版的 HDR 识别与租约联动。 |
+| `Streaming_HDR_Assistant.user.js` | 跨平台脚本（`v1.1.1`）：适配 Edge / Chrome / Firefox 下 YouTube、Bilibili、腾讯视频网页版与夸克网盘网页版的 HDR 识别与租约联动。 |
 | `toggle_virtual_displays.py` | 虚拟显示适配器识别与开关，内置 `PCI\*` 物理显卡保护锁，绝不误碰真实显卡。 |
 | `tools/build_portable_release.py` | 自动下载官方签名 `python-embed-amd64` 构建免装 Python 绿色版 `.zip` 与 `.sha256`。 |
 | `tests/run_regression_suite.py` | 离线回归与性能测试套件（共 13 项检查，耗时约 3 秒，测试过程零切屏黑屏）。 |

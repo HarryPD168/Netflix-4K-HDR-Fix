@@ -1639,23 +1639,26 @@ def action_netflix_mode(no_elevate: bool = False) -> int:
 
 
 def action_install_userscripts() -> int:
-    print("=== [浏览器双油猴脚本一键安装 / 更新] ===")
+    print("=== [全浏览器油猴脚本一键安装 / 更新] ===")
     comp_info = probe_companion_and_autorun()
     if not comp_info.get("http_api_online"):
         print(f"  后台 :18924 接口未在线，正在先启动 Companion {companion.COMPANION_VERSION} 守护进程…")
         rc = action_restart_companion()
         if rc != 0:
             return rc
-    ok = companion.open_userscript_install_tabs(companion.DEFAULT_HTTP_PORT)
-    if ok:
-        print(
-            "  [已打开] 已在 Microsoft Edge 打开以下 2 个油猴脚本安装/更新标签页：\n"
-            "    1. Netflix_Win10_4K_HDR_Fix.user.js (v3.1.1 — Netflix 4K HDR10 + Atmos + HDCP 2.2 切屏握手防 E100 / 看完自动回 SDR)\n"
-            "    2. Streaming_HDR_Assistant.user.js  (v1.1.0 — YouTube / B站 / 腾讯 / 夸克 跨平台一键 HDR 助手)\n"
-            "  请在弹出的 Tampermonkey 页面点击「安装 / 更新」（如先前装过旧版 v2.x 脚本，可在扩展面板将其关闭或删除）。"
-        )
+    res = companion.open_userscript_install_tabs_detailed(companion.DEFAULT_HTTP_PORT)
+    if res.get("ok"):
+        print("  [已自动打开] 已在检测到 Tampermonkey 的浏览器中弹出安装 / 更新标签页：")
+        for b in res.get("launched", []):
+            scripts_str = " + ".join(b.get("scripts", []))
+            print(f"    - {b.get('name')}: {scripts_str}")
+        skipped = res.get("skipped_no_tampermonkey") or []
+        if skipped:
+            sk_names = ", ".join(s.get("name", "?") for s in skipped)
+            print(f"  [跳过提示] 检测到 {sk_names} 尚未安装 Tampermonkey 扩展，装好扩展后重新运行本项即可自动弹出。")
+        print("  请在各浏览器弹出的 Tampermonkey 页面点击「安装 / 更新」即可生效。")
         return 0
-    print("[错误] 无法自动拉起 Edge，请手动将目录中的两个 .user.js 拖入 Tampermonkey 面板。")
+    print("[错误] 无法自动拉起浏览器，请手动将目录中的 .user.js 拖入 Tampermonkey 面板。")
     return 1
 
 
@@ -1793,7 +1796,7 @@ def run_interactive_menu(no_elevate: bool = False) -> int:
         print("  [4] 重启 / 升级后台守护与系统托盘     (PT0S 永不限时任务 + 托盘图标 + 退出自动回 SDR)")
         print("  [5] 一键切换系统 HDR10 / SDR 模式     (零弹窗直切显示器 HDR 状态)")
         print("  [6] 一键重启 Netflix / Edge 恢复 4K   (解除 GPU 崩溃降级并开启防降级锁，免地址栏)")
-        print("  [7] 一键安装 / 更新浏览器双油猴脚本   (Netflix SL3000 v3.1.1 + 跨平台 HDR 助手 v1.1.0)")
+        print("  [7] 一键安装 / 更新各浏览器油猴脚本   (自动识别 Edge / Chrome / Firefox 弹出脚本)")
         print("  [8] 运行全栈离线回归自检 (--test)     (验证机器码/RVA/HDR租约/容器嗅探/脱敏与打包门禁)")
         print(
             f"  [9] 切换「看 HDR 片全自动开 HDR」     (当前: {'开启 — 遇HDR片自动切屏' if auto_on else '关闭[默认] — 不自动闪黑，提供鼠标一键切HDR按钮'})"

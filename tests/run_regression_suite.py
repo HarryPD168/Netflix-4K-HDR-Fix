@@ -1398,13 +1398,15 @@ def gate_10_streaming_assistant_vm_and_bench() -> dict:
     assert os.path.isfile(as_js), f"Missing {as_js}"
 
     res = _run_node_js_harness(10)
-    assert res["version"] == "v1.1.0", f"Expected Streaming Assistant v1.1.0, got {res.get('version')}"
+    assert res["version"] == "v1.1.1", f"Expected Streaming Assistant v1.1.1, got {res.get('version')}"
     assert res["segment_response_clones"] == 0
     assert res["segment_fetch_2000_ms"] < 25.0
     assert res["tencent_sdr_override_calls"] == 1
+    b_disc = companion.discover_userscript_browsers()
+    assert isinstance(b_disc, dict) and isinstance(b_disc.get("targets"), list), f"Invalid browser discovery: {b_disc}"
     dt_ms = (time.perf_counter() - t0) * 1000.0
     print(
-        f"  [PASS] v1.1.0 YT Autopilot(t=95s) + Shorts exclusion + mouse pills + Bili/Tencent/Quark OK | "
+        f"  [PASS] v1.1.1 YT Autopilot(t=95s) + Shorts exclusion + mouse pills + multi-browser installer discovery OK | "
         f"2,000 segment fetch={res['segment_fetch_2000_ms']:.2f} ms (<25 ms, 0 clones) ({dt_ms:.0f} ms)."
     )
     return {**res, "gate_wall_ms": round(dt_ms, 2)}

@@ -6,7 +6,7 @@
  * =========================================================================
  * Executes deterministic, zero-network, virtual-clock behavioral & performance gates for:
  *   - Gate  9: `Netflix_Win10_4K_HDR_Fix.user.js` (`v3.1.1`) — Smart Autopilot, Sticky-Force-SDR Purge, Zero-F5 Reload & Mouse Pills
- *   - Gate 10: `Streaming_HDR_Assistant.user.js` (`v1.1.0`) — Smart Autopilot, Shorts Exclusion, Mouse Pills & Zero-Clone Fetch
+ *   - Gate 10: `Streaming_HDR_Assistant.user.js` (`v1.1.1`) — Smart Autopilot, Shorts Exclusion, Mouse Pills & Zero-Clone Fetch
  *   - Gate 12: Slow-CDN >3.5s 4K UHD Startup Chaos & Preroll-Stage Orphan Eviction Gate (`D7353-5101` Guard)
  *   - Gate 13: DisplayPort `HDR<->SDR` HDCP 2.2 Re-Authentication Barrier & Transient-HDCP `E100` Self-Heal (`D7111-1331` Guard)
  *
@@ -1838,11 +1838,11 @@ async function runGate10StreamingAssistant() {
     });
 
     compiled.runInContext(ytEnv.context);
-    assert.strictEqual(ytEnv.win.__WIN10_STREAMING_HDR_ASSISTANT__, "v1.1.0", "Expected __WIN10_STREAMING_HDR_ASSISTANT__ == v1.1.0");
+    assert.strictEqual(ytEnv.win.__WIN10_STREAMING_HDR_ASSISTANT__, "v1.1.1", "Expected __WIN10_STREAMING_HDR_ASSISTANT__ == v1.1.1");
     // Singleton re-entry check
     const ytFetchRef = ytEnv.win.fetch;
     compiled.runInContext(ytEnv.context);
-    assert.strictEqual(ytEnv.win.__WIN10_STREAMING_HDR_ASSISTANT__, "v1.1.0", "Expected __WIN10_STREAMING_HDR_ASSISTANT__ == v1.1.0");
+    assert.strictEqual(ytEnv.win.__WIN10_STREAMING_HDR_ASSISTANT__, "v1.1.1", "Expected __WIN10_STREAMING_HDR_ASSISTANT__ == v1.1.1");
     assert.strictEqual(ytEnv.win.fetch, ytFetchRef, "Assistant singleton guard failed on second evaluation");
 
     await ytEnv.advanceTimeAsync(60);
