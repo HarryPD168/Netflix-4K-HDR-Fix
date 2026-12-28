@@ -6,6 +6,7 @@
 [![Release](https://img.shields.io/github/v/release/HarryPD168/Netflix-4K-HDR-Fix?display_name=tag&logo=github)](https://github.com/HarryPD168/Netflix-4K-HDR-Fix/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Windows 10 / 11 x64](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0078D6?logo=windows)](https://github.com/HarryPD168/Netflix-4K-HDR-Fix/releases/latest)
+[![LINUX DO](https://img.shields.io/badge/Community-LINUX%20DO-f09433)](https://linux.do)
 
 在 **Windows 10 / Windows 11** 上用 Microsoft Edge（或新版 Netflix 桌面应用）看 4K，经常会遇到两类糟心问题：一是 Windows 10 容易报 `D7361-1253`、`D7361-1254`、`D7353-5101`，或者在 Win10 / Win11 切换 HDR 与虚拟显示器时撞上 `E100` 报错、画质被悄悄锁回 1080p；二是每次看 HDR 影片都得手动去系统设置开关 HDR，看完忘了关，整个桌面和普通网页就会泛白发灰。
 
@@ -140,3 +141,7 @@ python -B tools\build_portable_release.py
 ```
 
 </details>
+
+---
+
+社区交流与反馈：[LINUX DO](https://linux.do) · [GitHub Issues](https://github.com/HarryPD168/Netflix-4K-HDR-Fix/issues)
