@@ -4061,12 +4061,35 @@ def build_userscript_installer_html(port: int = DEFAULT_HTTP_PORT, target_browse
   }}
   .sub {{ margin: 0 0 18px; color: var(--muted); font-size: 14px; }}
   #statusBox {{
-    display: none; margin-bottom: 18px; padding: 13px 16px; border-radius: 10px;
+    display: none; margin-bottom: 16px; padding: 13px 16px; border-radius: 10px;
     border: 1px solid var(--border); font-size: 14px;
   }}
   #statusBox.info {{ display: block; background: rgba(47,129,247,0.12); border-color: rgba(56,139,253,0.45); }}
   #statusBox.ok {{ display: block; background: var(--ok-bg); border-color: rgba(46,160,67,0.5); color: #7ee787; }}
   #statusBox.warn {{ display: block; background: var(--warn-bg); border-color: rgba(210,153,34,0.55); color: #f2cc60; }}
+  #permGuideCard {{
+    margin-bottom: 18px; padding: 16px 18px; border-radius: 11px;
+    background: rgba(210, 153, 34, 0.12); border: 1px solid rgba(210, 153, 34, 0.6); font-size: 13.5px;
+  }}
+  #permGuideCard.verified {{
+    background: rgba(46, 160, 67, 0.13); border-color: rgba(46, 160, 67, 0.55);
+  }}
+  #permGuideCard h3 {{ margin: 0 0 8px; font-size: 15px; color: #f2cc60; }}
+  #permGuideCard.verified h3 {{ color: #7ee787; margin-bottom: 4px; }}
+  #permGuideCard ol {{ margin: 6px 0 12px; padding-left: 20px; color: var(--text); }}
+  #permGuideCard li {{ margin-bottom: 5px; }}
+  .code-pill {{
+    display: inline-block; padding: 1px 7px; border-radius: 5px; font-family: Consolas, monospace;
+    font-size: 12.5px; background: rgba(110,118,129,0.25); color: #79c0ff; user-select: all;
+  }}
+  .pill-group {{ display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }}
+  .live-pill {{
+    font-size: 12px; padding: 2px 10px; border-radius: 999px;
+    background: rgba(139,148,158,0.18); color: var(--muted); border: 1px solid rgba(139,148,158,0.35);
+  }}
+  .live-pill.active {{
+    background: rgba(46,160,67,0.2); color: #7ee787; border-color: rgba(46,160,67,0.6); font-weight: 600;
+  }}
   #helpBox {{
     display: none; margin-bottom: 20px; padding: 16px 18px; border-radius: 10px;
     background: rgba(210, 153, 34, 0.11); border: 1px solid rgba(210, 153, 34, 0.55); font-size: 13.5px;
@@ -4109,11 +4132,28 @@ def build_userscript_installer_html(port: int = DEFAULT_HTTP_PORT, target_browse
 
   <div id="statusBox"></div>
 
+  <div id="permGuideCard">
+    <h3 id="permGuideTitle">🔔 必看关键一步：Chrome / Edge 必须开启「允许运行用户脚本」，否则装完脚本也不会生效！</h3>
+    <div id="permGuideBody">
+      <div style="color:var(--muted);margin-bottom:6px;">新版 Chrome / Edge 默认关闭了篡改猴（Tampermonkey）运行脚本的权限，哪怕脚本显示「已安装」，不打开该开关打开视频网页也毫无反应。只需设置一次：</div>
+      <ol>
+        <li>先点击下方卡片的 <strong>「⚡ 安装 / 更新此脚本」</strong>，在弹出的篡改猴页面点「安装」，并确认篡改猴面板里脚本开关为开启状态。</li>
+        <li>点击下方 <strong>「📋 一键复制篡改猴权限设置地址」</strong>，按 <code>Ctrl+T</code> 新建标签页粘贴到地址栏回车（或点右上角扩展图标 → 管理扩展程序 → 篡改猴「详情」）。</li>
+        <li>确保扩展页右上角 <strong>「开发者模式」</strong> 已开启，然后在篡改猴详情页中间找到并打开 <strong>「允许运行用户脚本」</strong> 开关，最后回来点「🔄 检测脚本是否真正生效」！</li>
+      </ol>
+      <div class="btns">
+        <button class="btn btn-accent" type="button" id="copyExtUrlBtn">📋 一键复制「篡改猴权限设置」地址</button>
+        <button class="btn" type="button" id="recheckLiveBtn">🔄 我已开启，检测脚本是否真正生效</button>
+        <span class="code-pill" id="extUrlDisplay">chrome://extensions/?id=dhdgffkkebhmkfjojejmpbldmpobfkfo</span>
+      </div>
+    </div>
+  </div>
+
   <div id="helpBox">
     <h3>⚠️ 当前打开的浏览器账号分身未自动拦截油猴脚本</h3>
     <ol>
       <li><strong>请确认当前窗口已安装并启用 Tampermonkey（篡改猴）</strong>：如果您在 Chrome 使用了多个账号分身（Profile），请先在当前分身安装 Tampermonkey。</li>
-      <li><strong>Chrome / Edge 新版扩展权限提示</strong>：若已安装 Tampermonkey 仍未弹出，请打开扩展管理页（地址栏输入 <code>chrome://extensions</code>），点进 Tampermonkey「详情」，开启 <strong>「允许用户脚本（Allow User Scripts）」</strong>（或右上角开启「开发者模式」）。</li>
+      <li><strong>安装后必开权限</strong>：打开扩展管理页（<code id="helpExtCode">chrome://extensions</code>），开启右上角 <strong>「开发者模式」</strong>，并点进篡改猴「详情」开启 <strong>「允许运行用户脚本」</strong>。</li>
     </ol>
     <div class="btns">
       <a class="btn btn-accent" id="storeLink" href="https://www.tampermonkey.net/" target="_blank" rel="noopener noreferrer">🧩 前往安装 Tampermonkey 扩展</a>
@@ -4126,7 +4166,10 @@ def build_userscript_installer_html(port: int = DEFAULT_HTTP_PORT, target_browse
     <div class="card recommended" id="cardNetflix">
       <div class="card-top">
         <h2>🎬 Netflix Windows 10/11 PlayReady 4K HDR Fix</h2>
-        <span class="ver">{nf_ver} · Microsoft Edge 必装</span>
+        <div class="pill-group">
+          <span class="live-pill" id="liveStateNetflix">⚪ 待检测生效状态</span>
+          <span class="ver">{nf_ver} · Microsoft Edge 必装</span>
+        </div>
       </div>
       <p class="desc">解锁 Edge / Netflix 应用 4K HDR10 与杜比全景声硬件直通，内置切屏 HDCP 2.2 防 E100 等待屏障、画面右上角一键开 HDR 及看完自动切回 SDR。</p>
       <div class="btns">
@@ -4140,7 +4183,10 @@ def build_userscript_installer_html(port: int = DEFAULT_HTTP_PORT, target_browse
     <div class="card recommended" id="cardStreaming">
       <div class="card-top">
         <h2>🌈 Streaming 4K HDR &amp; SDR-Protect Assistant（跨平台流媒体 HDR 助手）</h2>
-        <span class="ver">{sh_ver} · Edge / Chrome / Firefox 通用</span>
+        <div class="pill-group">
+          <span class="live-pill" id="liveStateStreaming">⚪ 待检测生效状态</span>
+          <span class="ver">{sh_ver} · Edge / Chrome / Firefox 通用</span>
+        </div>
       </div>
       <p class="desc">支持 YouTube、B站（Bilibili）、腾讯视频网页版、夸克网盘网页版：检测 HDR10 / 杜比视界片源浮现鼠标一键开 HDR 按钮，看完退出或切回普通 SDR 视频自动还原 SDR 桌面防发灰。</p>
       <div class="btns">
@@ -4172,6 +4218,16 @@ def build_userscript_installer_html(port: int = DEFAULT_HTTP_PORT, target_browse
       : "https://chromewebstore.google.com/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo");
   document.getElementById("storeLink").href = storeUrl;
 
+  var extManageUrl = isEdge
+    ? "edge://extensions/?id=iikmkjmpaadaobahmlepeloendndfphd"
+    : "chrome://extensions/?id=dhdgffkkebhmkfjojejmpbldmpobfkfo";
+  document.getElementById("extUrlDisplay").textContent = extManageUrl;
+  document.getElementById("helpExtCode").textContent = isEdge ? "edge://extensions" : "chrome://extensions";
+  var permGuideCard = document.getElementById("permGuideCard");
+  if (isFirefox) {{
+    permGuideCard.style.display = "none";
+  }}
+
   if (!isEdge) {{
     var container = document.getElementById("cardsContainer");
     var cStream = document.getElementById("cardStreaming");
@@ -4189,6 +4245,102 @@ def build_userscript_installer_html(port: int = DEFAULT_HTTP_PORT, target_browse
   function setStatus(msg, cls) {{
     statusBox.className = cls || "info";
     statusBox.textContent = msg;
+  }}
+
+  function readLiveScriptVersions() {{
+    var root = document.documentElement;
+    var probe = window.__NF4K_INSTALL_ACTIVE__ || {{}};
+    return {{
+      netflix: (root && root.getAttribute("data-nf4k-netflix-active")) || probe.netflix || "",
+      streaming: (root && root.getAttribute("data-nf4k-streaming-active")) || probe.streaming || ""
+    }};
+  }}
+
+  function refreshLiveProbeState(fromRecheck) {{
+    var live = readLiveScriptVersions();
+    var nfPill = document.getElementById("liveStateNetflix");
+    var shPill = document.getElementById("liveStateStreaming");
+    if (live.netflix) {{
+      nfPill.className = "live-pill active";
+      nfPill.textContent = "🟢 已真正运行生效 (" + live.netflix + ")";
+    }} else {{
+      nfPill.className = "live-pill";
+      nfPill.textContent = isEdge ? "⚪ 待生效（需安装并开启允许运行用户脚本）" : "⚪ 当前浏览器无需安装";
+    }}
+    if (live.streaming) {{
+      shPill.className = "live-pill active";
+      shPill.textContent = "🟢 已真正运行生效 (" + live.streaming + ")";
+    }} else {{
+      shPill.className = "live-pill";
+      shPill.textContent = "⚪ 待生效（需安装并开启允许运行用户脚本）";
+    }}
+
+    var requiredReady = isEdge ? Boolean(live.netflix && live.streaming) : Boolean(live.streaming);
+    var anyReady = Boolean(live.netflix || live.streaming);
+    if (anyReady && !isFirefox) {{
+      permGuideCard.className = "verified";
+      document.getElementById("permGuideTitle").textContent = requiredReady
+        ? "✅ 实测通过：篡改猴「允许运行用户脚本」权限已开启，推荐脚本已在当前浏览器真正运行生效！"
+        : "✅ 篡改猴「允许运行用户脚本」权限已开启！（您还可以继续安装另一项推荐脚本）";
+      if (requiredReady) {{
+        document.getElementById("permGuideBody").innerHTML =
+          '<div style="color:var(--text);">现在可直接打开视频网站体验右上角一键 HDR 胶囊了（<strong>若视频网页在装脚本前就已打开，请按一次 F5 刷新该网页</strong>）。</div>';
+      }}
+    }}
+    if (fromRecheck) {{
+      if (requiredReady) {{
+        setStatus("🎉 检测成功！脚本已在当前浏览器真正运行生效，现在去打开或刷新视频网页即可使用！", "ok");
+      }} else if (anyReady) {{
+        setStatus("✅ 已检测到脚本运行权限正常！当前浏览器还差另一个推荐脚本未安装/启用。", "info");
+      }} else {{
+        setStatus(
+          "⚠️ 实测脚本仍未运行！请确认：① 已在篡改猴详情页打开「允许运行用户脚本」（及右上角「开发者模式」）；② 篡改猴面板「已安装脚本」里的开关已打开。",
+          "warn"
+        );
+      }}
+    }}
+  }}
+
+  refreshLiveProbeState(false);
+  setTimeout(function () {{
+    var manualRecheck = false;
+    try {{
+      if (sessionStorage.getItem("nf4k_manual_recheck") === "1") {{
+        sessionStorage.removeItem("nf4k_manual_recheck");
+        manualRecheck = true;
+      }}
+    }} catch (_e) {{}}
+    refreshLiveProbeState(manualRecheck);
+  }}, 320);
+
+  if (typeof MutationObserver === "function" && document.documentElement) {{
+    new MutationObserver(function () {{
+      refreshLiveProbeState(false);
+    }}).observe(document.documentElement, {{
+      attributes: true,
+      attributeFilter: ["data-nf4k-netflix-active", "data-nf4k-streaming-active"]
+    }});
+  }}
+
+  window.addEventListener("focus", function () {{
+    try {{
+      if (sessionStorage.getItem("nf4k_auto_recheck_on_focus") === "1") {{
+        sessionStorage.removeItem("nf4k_auto_recheck_on_focus");
+        sessionStorage.setItem("nf4k_manual_recheck", "1");
+        window.location.reload();
+      }}
+    }} catch (_e) {{}}
+  }});
+
+  function copyExtSettingsUrl() {{
+    navigator.clipboard.writeText(extManageUrl).then(function () {{
+      setStatus(
+        "✅ 已复制 " + extManageUrl + " ！请按 Ctrl+T 新建标签页，在地址栏 Ctrl+V 粘贴并回车，打开「允许运行用户脚本」（及右上角「开发者模式」）。",
+        "ok"
+      );
+    }}).catch(function () {{
+      setStatus("请手动选中并复制此地址到浏览器地址栏打开：" + extManageUrl, "info");
+    }});
   }}
 
   function showHelpFor(fname) {{
@@ -4219,6 +4371,7 @@ def build_userscript_installer_html(port: int = DEFAULT_HTTP_PORT, target_browse
   function triggerInstall(fname) {{
     lastScript = fname;
     helpBox.style.display = "none";
+    try {{ sessionStorage.setItem("nf4k_auto_recheck_on_focus", "1"); }} catch (_e0) {{}}
     var targetUrl = "/userscripts/" + encodeURIComponent(fname);
     setStatus("⏳ 正在唤起 Tampermonkey 安装 / 更新确认页…", "info");
     var popup = window.open(targetUrl, "_blank");
@@ -4231,7 +4384,7 @@ def build_userscript_installer_html(port: int = DEFAULT_HTTP_PORT, target_browse
       ticks++;
       if (popup.closed) {{
         clearInterval(timer);
-        setStatus("✅ 已唤起 Tampermonkey！请在新打开的篡改猴页面点击「安装 / 更新」。", "ok");
+        setStatus("✅ 已唤起 Tampermonkey！点完「安装 / 更新」后，切回本页会自动检测「允许运行用户脚本」是否已真正生效。", "ok");
         return;
       }}
       var href = "";
@@ -4243,7 +4396,7 @@ def build_userscript_installer_html(port: int = DEFAULT_HTTP_PORT, target_browse
         childCount = (popup.document && popup.document.body) ? popup.document.body.children.length : -1;
       }} catch (crossOriginRedirect) {{
         clearInterval(timer);
-        setStatus("✅ 已成功跳转至 Tampermonkey 安装页！请在弹出的标签页点击「安装 / 更新」。", "ok");
+        setStatus("✅ 已成功跳转至 Tampermonkey 安装页！点完「安装 / 更新」后切回本页，将自动检测脚本是否已真正运行生效。", "ok");
         return;
       }}
       if (ticks >= 3 && (href === "about:blank" || href === "")) {{
@@ -4254,6 +4407,7 @@ def build_userscript_installer_html(port: int = DEFAULT_HTTP_PORT, target_browse
       }}
       if (ticks >= 4 && href.indexOf("/userscripts/") !== -1 && ctype.toLowerCase().indexOf("javascript") !== -1 && childCount >= 0 && childCount <= 2) {{
         clearInterval(timer);
+        try {{ sessionStorage.removeItem("nf4k_auto_recheck_on_focus"); }} catch (_e1) {{}}
         try {{ popup.close(); }} catch (_e2) {{}}
         showHelpFor(fname);
         return;
@@ -4267,6 +4421,15 @@ def build_userscript_installer_html(port: int = DEFAULT_HTTP_PORT, target_browse
   document.addEventListener("click", function (ev) {{
     var t = ev.target && ev.target.closest ? ev.target.closest("button") : null;
     if (!t) return;
+    if (t.id === "copyExtUrlBtn") {{
+      copyExtSettingsUrl();
+      return;
+    }}
+    if (t.id === "recheckLiveBtn") {{
+      try {{ sessionStorage.setItem("nf4k_manual_recheck", "1"); }} catch (_e3) {{}}
+      window.location.reload();
+      return;
+    }}
     var inst = t.getAttribute("data-install");
     if (inst) {{
       triggerInstall(inst);
@@ -5025,7 +5188,7 @@ class CompanionLoopbackHttpHandler(BaseHTTPRequestHandler):
                 target_browser = m_b.group(1).lower()
         html_bytes = build_userscript_installer_html(port=port, target_browser=target_browser)
         csp = (
-            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'unsafe-eval' blob:; "
             f"connect-src 'self' http://{expected_host}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
         )
         try:

@@ -1,11 +1,12 @@
 // ==UserScript==
 // @name         Netflix Windows 10 PlayReady 4K HDR Fix
 // @namespace    https://github.com/HarryPD168/Netflix-4K-HDR-Fix
-// @version      3.1.1
+// @version      3.1.2
 // @description  Root-cause verified PlayReady SL3000 4K UHD HEVC Main10 + HDR10 + Dolby Atmos 768k / 5.1 HQ fix for Windows 10 + Microsoft Edge (DisplayPort HDCP 2.2 Re-Auth Barrier + Transient-HDCP E100 Self-Heal + Zero-Shortcut Mouse Capsule + Auto-Restore SDR Lease + Multi-Episode Singleton SL3000 Reuse + O(1) Zero-Reflow DOM + Rational-DPR 4px Lattice)
 // @updateURL    http://127.0.0.1:18924/userscripts/Netflix_Win10_4K_HDR_Fix.user.js
 // @downloadURL  http://127.0.0.1:18924/userscripts/Netflix_Win10_4K_HDR_Fix.user.js
 // @match        https://www.netflix.com/*
+// @match        http://127.0.0.1:18924/install*
 // @connect      127.0.0.1
 // @run-at       document-start
 // @sandbox      raw
@@ -16,9 +17,31 @@
     "use strict";
     const win = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
     if (win.__NF4K_SL3000_ACTIVE__) return;
-    win.__NF4K_SL3000_ACTIVE__ = "v3.1.1";
+    win.__NF4K_SL3000_ACTIVE__ = "v3.1.2";
 
-    const VERSION = "v3.1.1";
+    const VERSION = "v3.1.2";
+    if (
+        win.location &&
+        win.location.hostname === "127.0.0.1" &&
+        String(win.location.pathname || "").indexOf("/install") === 0
+    ) {
+        const stampInstallProbe = () => {
+            try {
+                win.__NF4K_INSTALL_ACTIVE__ = win.__NF4K_INSTALL_ACTIVE__ || {};
+                win.__NF4K_INSTALL_ACTIVE__.netflix = VERSION;
+                const root = win.document && win.document.documentElement;
+                if (root && typeof root.setAttribute === "function") {
+                    root.setAttribute("data-nf4k-netflix-active", VERSION);
+                    return true;
+                }
+            } catch (_) {}
+            return false;
+        };
+        if (!stampInstallProbe() && win.document && typeof win.document.addEventListener === "function") {
+            win.document.addEventListener("DOMContentLoaded", stampInstallProbe, { once: true });
+        }
+        return;
+    }
     const MAX_LOG_ENTRIES = 64;
     const origJsonParse = win.JSON && typeof win.JSON.parse === "function" ? win.JSON.parse.bind(win.JSON) : JSON.parse;
     const origJsonStringify =

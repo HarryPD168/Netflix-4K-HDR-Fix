@@ -1234,7 +1234,7 @@ def evaluate_doctor_checks() -> dict:
                 "name": "Edge 硬件加速、GPU 进程与双油猴脚本",
                 "status": "WARN",
                 "detail": "硬件加速=开启 · PlayReady Win10=正常 · 未在默认配置检测到篡改猴目录",
-                "hint": "请确认已在 Edge 安装 Tampermonkey，并运行菜单 [7] 一键安装 Netflix 4K v3.0 与跨平台 HDR 助手脚本",
+                "hint": "请确认已在 Edge 安装 Tampermonkey（在 edge://extensions 篡改猴详情中开启「允许运行用户脚本」），并运行菜单 [7] 安装脚本",
             }
         )
     else:
@@ -1251,7 +1251,10 @@ def evaluate_doctor_checks() -> dict:
                 "id": "7/8",
                 "name": "Edge 硬件加速、GPU 进程与双油猴脚本",
                 "status": "PASS",
-                "detail": f"图形硬件加速=开启 · {gpu_live_str} · PlayReady Win10={pr_flag_str} · Tampermonkey=已安装 (本地脚本 {us_present}/2 就绪)",
+                "detail": (
+                    f"图形硬件加速=开启 · {gpu_live_str} · PlayReady Win10={pr_flag_str} · "
+                    f"Tampermonkey=已安装 (本地脚本 {us_present}/2 就绪 · 请确认篡改猴详情已开「允许运行用户脚本」)"
+                ),
                 "hint": "",
             }
         )
@@ -1687,10 +1690,21 @@ def action_install_userscripts(browser_id: str | None = None) -> int:
         port=companion.DEFAULT_HTTP_PORT,
     )
     if res.get("ok"):
-        for b in res.get("launched", []):
+        launched_list = res.get("launched", [])
+        for b in launched_list:
             url_opened = (b.get("urls") or [f"http://127.0.0.1:{companion.DEFAULT_HTTP_PORT}/install"])[0]
             print(f"  [已打开] 已在「{b.get('name')}」打开本地可视化安装中心：{url_opened}")
-        print("  请在打开的网页卡片中点击「⚡ 安装 / 更新此脚本」，再在弹出的 Tampermonkey 页面确认即可。")
+        print("  1) 请在打开的网页卡片中点击「⚡ 安装 / 更新此脚本」，并在弹出的篡改猴页面点「安装」。")
+        is_ff = all(b.get("id") == "firefox" for b in launched_list) if launched_list else False
+        if not is_ff:
+            ext_url_hint = (
+                "edge://extensions/?id=iikmkjmpaadaobahmlepeloendndfphd"
+                if any(b.get("id") == "edge" for b in launched_list)
+                else "chrome://extensions/?id=dhdgffkkebhmkfjojejmpbldmpobfkfo"
+            )
+            print("  2) [⚠️ 必看关键一步] 新版 Chrome / Edge 默认关闭了脚本执行权限（不开启会导致装完无效果）：")
+            print(f"     请在浏览器地址栏打开 {ext_url_hint} ，开启右上角「开发者模式」及篡改猴详情里的「允许运行用户脚本」！")
+            print("  3) 回到本地安装页点击「🔄 检测脚本是否真正生效」，卡片显示绿色「🟢 已真正运行生效」即大功告成！")
         return 0
     print(
         f"[错误] 无法自动拉起浏览器，请手动在浏览器访问 http://127.0.0.1:{companion.DEFAULT_HTTP_PORT}/install "

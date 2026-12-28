@@ -735,6 +735,10 @@ def gate_04_multithreaded_http_security_and_fuzz_stress() -> dict:
             and hdr_inst.get("x-frame-options") == "DENY"
             and "default-src 'none'" in (hdr_inst.get("content-security-policy") or "")
             and 'data-browser-hint="chrome"' in inst_html
+            and "permGuideCard" in inst_html
+            and "允许运行用户脚本" in inst_html
+            and "chrome://extensions/?id=dhdgffkkebhmkfjojejmpbldmpobfkfo" in inst_html
+            and "data-nf4k-streaming-active" in inst_html
             and "Netflix_Win10_4K_HDR_Fix.user.js" in inst_html
             and "Streaming_HDR_Assistant.user.js" in inst_html
             and "triggerInstall(" in inst_html
@@ -1514,11 +1518,11 @@ def gate_09_netflix_userscript_vm_and_bench() -> dict:
     assert os.path.isfile(nf_js), f"Missing {nf_js}"
 
     res = _run_node_js_harness(9)
-    assert res["version"] == "v3.1.1", f"Expected Netflix userscript v3.1.1, got {res.get('version')}"
+    assert res["version"] == "v3.1.2", f"Expected Netflix userscript v3.1.2, got {res.get('version')}"
     assert res["json_parse_2000_ms"] < 30.0
     dt_ms = (time.perf_counter() - t0) * 1000.0
     print(
-        f"  [PASS] v3.1.1 Autopilot + force_sdr purge + zero-F5 reload + mouse pills + lease lifecycle OK | "
+        f"  [PASS] v3.1.2 Autopilot + /install live probe + force_sdr purge + zero-F5 reload + mouse pills OK | "
         f"2,000 JSON.parse={res['json_parse_2000_ms']:.2f} ms (<30 ms) ({dt_ms:.0f} ms)."
     )
     return {**res, "gate_wall_ms": round(dt_ms, 2)}
@@ -1531,7 +1535,7 @@ def gate_10_streaming_assistant_vm_and_bench() -> dict:
     assert os.path.isfile(as_js), f"Missing {as_js}"
 
     res = _run_node_js_harness(10)
-    assert res["version"] == "v1.1.1", f"Expected Streaming Assistant v1.1.1, got {res.get('version')}"
+    assert res["version"] == "v1.1.2", f"Expected Streaming Assistant v1.1.2, got {res.get('version')}"
     assert res["segment_response_clones"] == 0
     assert res["segment_fetch_2000_ms"] < 25.0
     assert res["tencent_sdr_override_calls"] == 1
@@ -1539,7 +1543,7 @@ def gate_10_streaming_assistant_vm_and_bench() -> dict:
     assert isinstance(b_disc, dict) and isinstance(b_disc.get("targets"), list), f"Invalid browser discovery: {b_disc}"
     dt_ms = (time.perf_counter() - t0) * 1000.0
     print(
-        f"  [PASS] v1.1.1 YT Autopilot(t=95s) + Shorts exclusion + mouse pills + multi-browser installer discovery OK | "
+        f"  [PASS] v1.1.2 YT Autopilot(t=95s) + /install live probe + Shorts exclusion + mouse pills OK | "
         f"2,000 segment fetch={res['segment_fetch_2000_ms']:.2f} ms (<25 ms, 0 clones) ({dt_ms:.0f} ms)."
     )
     return {**res, "gate_wall_ms": round(dt_ms, 2)}
@@ -1580,7 +1584,7 @@ def gate_12_slow_cdn_4k_startup_chaos() -> dict:
     t0 = time.perf_counter()
     print(f"[Gate 12/{TOTAL_GATES}] Running Slow-CDN >3.5s 4K Startup Chaos & Preroll-Stage Orphan Eviction Gate...")
     res = _run_node_js_harness(12)
-    assert res["version"] == "v3.1.1", f"Expected Netflix userscript v3.1.1, got {res.get('version')}"
+    assert res["version"] == "v3.1.2", f"Expected Netflix userscript v3.1.2, got {res.get('version')}"
     assert res["connected_at_3600ms"] is True
     assert res["connected_at_6500ms_gate_moof"] is True
     assert res["connected_at_7200ms_akira_adopt"] is True
@@ -1604,7 +1608,7 @@ def gate_13_dp_hdcp22_barrier_and_e100_self_heal() -> dict:
         f"[Gate 13/{TOTAL_GATES}] Running DisplayPort HDR<->SDR HDCP 2.2 Re-Auth Barrier & Transient-HDCP E100 Self-Heal Gate..."
     )
     res = _run_node_js_harness(13)
-    assert res["version"] == "v3.1.1", f"Expected Netflix userscript v3.1.1, got {res.get('version')}"
+    assert res["version"] == "v3.1.2", f"Expected Netflix userscript v3.1.2, got {res.get('version')}"
     assert res["switch_premature_reloads"] == 0, "Expected 0 premature reloads during 1,800 ms HDCP 2.2 blackout"
     assert res["switch_reload_delay_ms"] >= 1920, (
         f"Expected 1-click HDR->SDR reload held >= 1920 ms (2x consecutive 'probably'), got {res.get('switch_reload_delay_ms')} ms"

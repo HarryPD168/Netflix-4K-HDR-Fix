@@ -5,8 +5,8 @@
  * Headless Node.js `vm` Functional, Security & Hot-Path Performance Harness
  * =========================================================================
  * Executes deterministic, zero-network, virtual-clock behavioral & performance gates for:
- *   - Gate  9: `Netflix_Win10_4K_HDR_Fix.user.js` (`v3.1.1`) — Smart Autopilot, Sticky-Force-SDR Purge, Zero-F5 Reload & Mouse Pills
- *   - Gate 10: `Streaming_HDR_Assistant.user.js` (`v1.1.1`) — Smart Autopilot, Shorts Exclusion, Mouse Pills & Zero-Clone Fetch
+ *   - Gate  9: `Netflix_Win10_4K_HDR_Fix.user.js` (`v3.1.2`) — Smart Autopilot, Sticky-Force-SDR Purge, Zero-F5 Reload & Mouse Pills
+ *   - Gate 10: `Streaming_HDR_Assistant.user.js` (`v1.1.2`) — Smart Autopilot, Shorts Exclusion, Mouse Pills & Zero-Clone Fetch
  *   - Gate 12: Slow-CDN >3.5s 4K UHD Startup Chaos & Preroll-Stage Orphan Eviction Gate (`D7353-5101` Guard)
  *   - Gate 13: DisplayPort `HDR<->SDR` HDCP 2.2 Re-Authentication Barrier & Transient-HDCP `E100` Self-Heal (`D7111-1331` Guard)
  *
@@ -1467,6 +1467,22 @@ async function runGate9NetflixUserscript() {
 
     // 0. Default SDR-Desktop Behavior (`auto_enable_hdr === false` by default):
     // Opening an HDR-capable movie while screen is in SDR MUST NOT auto-switch HDR, and MUST render the prominent 1-click HDR button!
+    // 0. Verify `/install` live-execution DOM probe (`data-nf4k-netflix-active`) & early exit (zero fetch/JSON hooks on /install)
+    const installProbeEnv = createBrowserSandbox({
+        initialUrl: "http://127.0.0.1:18924/install?browser=edge",
+        initialHdrEnabled: false,
+    });
+    const origInstallParse = installProbeEnv.win.JSON.parse;
+    const origInstallFetch = installProbeEnv.win.fetch;
+    compiled.runInContext(installProbeEnv.context);
+    assert.strictEqual(
+        installProbeEnv.doc.documentElement.getAttribute("data-nf4k-netflix-active"),
+        "v3.1.2",
+        "Expected /install live probe to stamp data-nf4k-netflix-active='v3.1.2'"
+    );
+    assert.strictEqual(installProbeEnv.win.JSON.parse, origInstallParse, "/install probe must exit before wrapping JSON.parse");
+    assert.strictEqual(installProbeEnv.win.fetch, origInstallFetch, "/install probe must exit before wrapping fetch");
+
     const defaultSdrEnv = createBrowserSandbox({
         initialUrl: "https://www.netflix.com/watch/80077369",
         initialHdrEnabled: false,
@@ -1522,7 +1538,7 @@ async function runGate9NetflixUserscript() {
     compiled.runInContext(env.context);
     await env.flushMicrotasks();
 
-    assert.strictEqual(env.win.__NF4K_SL3000_ACTIVE__, "v3.1.1", "Expected __NF4K_SL3000_ACTIVE__ == v3.1.1");
+    assert.strictEqual(env.win.__NF4K_SL3000_ACTIVE__, "v3.1.2", "Expected __NF4K_SL3000_ACTIVE__ == v3.1.2");
     assert.strictEqual(
         env.localStorage.getItem("nf4k_range_pref"),
         null,
@@ -1837,12 +1853,26 @@ async function runGate10StreamingAssistant() {
         return undefined;
     });
 
+    // 0. Verify `/install` live-execution DOM probe (`data-nf4k-streaming-active`) & early exit (zero fetch hooks on /install)
+    const shInstallEnv = createBrowserSandbox({
+        initialUrl: "http://127.0.0.1:18924/install?browser=chrome",
+        initialHdrEnabled: false,
+    });
+    const origShInstallFetch = shInstallEnv.win.fetch;
+    compiled.runInContext(shInstallEnv.context);
+    assert.strictEqual(
+        shInstallEnv.doc.documentElement.getAttribute("data-nf4k-streaming-active"),
+        "v1.1.2",
+        "Expected /install live probe to stamp data-nf4k-streaming-active='v1.1.2'"
+    );
+    assert.strictEqual(shInstallEnv.win.fetch, origShInstallFetch, "Streaming Assistant /install probe must exit before wrapping fetch");
+
     compiled.runInContext(ytEnv.context);
-    assert.strictEqual(ytEnv.win.__WIN10_STREAMING_HDR_ASSISTANT__, "v1.1.1", "Expected __WIN10_STREAMING_HDR_ASSISTANT__ == v1.1.1");
+    assert.strictEqual(ytEnv.win.__WIN10_STREAMING_HDR_ASSISTANT__, "v1.1.2", "Expected __WIN10_STREAMING_HDR_ASSISTANT__ == v1.1.2");
     // Singleton re-entry check
     const ytFetchRef = ytEnv.win.fetch;
     compiled.runInContext(ytEnv.context);
-    assert.strictEqual(ytEnv.win.__WIN10_STREAMING_HDR_ASSISTANT__, "v1.1.1", "Expected __WIN10_STREAMING_HDR_ASSISTANT__ == v1.1.1");
+    assert.strictEqual(ytEnv.win.__WIN10_STREAMING_HDR_ASSISTANT__, "v1.1.2", "Expected __WIN10_STREAMING_HDR_ASSISTANT__ == v1.1.2");
     assert.strictEqual(ytEnv.win.fetch, ytFetchRef, "Assistant singleton guard failed on second evaluation");
 
     await ytEnv.advanceTimeAsync(60);

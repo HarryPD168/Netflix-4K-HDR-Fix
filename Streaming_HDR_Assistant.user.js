@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Windows 10 Streaming 4K HDR & SDR-Protect Assistant
 // @namespace    https://github.com/HarryPD168/Netflix-4K-HDR-Fix
-// @version      1.1.1
+// @version      1.1.2
 // @description  Zero-shortcut Smart HDR10 / Dolby Autopilot, automatic SDR desktop restore on exit, zero-F5 seamless reload, and 10-bit SDR washout protection for YouTube, Bilibili, Tencent Video (v.qq.com), and Quark Cloud Drive (pan.quark.cn)
 // @match        https://www.youtube.com/*
 // @match        https://m.youtube.com/*
@@ -10,6 +10,7 @@
 // @match        https://live.bilibili.com/*
 // @match        https://v.qq.com/*
 // @match        https://pan.quark.cn/*
+// @match        http://127.0.0.1:18924/install*
 // @connect      127.0.0.1
 // @updateURL    http://127.0.0.1:18924/userscripts/Streaming_HDR_Assistant.user.js
 // @downloadURL  http://127.0.0.1:18924/userscripts/Streaming_HDR_Assistant.user.js
@@ -23,9 +24,31 @@
 
     const win = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
     if (win.__WIN10_STREAMING_HDR_ASSISTANT__) return;
-    win.__WIN10_STREAMING_HDR_ASSISTANT__ = "v1.1.1";
+    win.__WIN10_STREAMING_HDR_ASSISTANT__ = "v1.1.2";
 
-    const VERSION = "v1.1.1";
+    const VERSION = "v1.1.2";
+    if (
+        win.location &&
+        win.location.hostname === "127.0.0.1" &&
+        String(win.location.pathname || "").indexOf("/install") === 0
+    ) {
+        const stampInstallProbe = () => {
+            try {
+                win.__NF4K_INSTALL_ACTIVE__ = win.__NF4K_INSTALL_ACTIVE__ || {};
+                win.__NF4K_INSTALL_ACTIVE__.streaming = VERSION;
+                const root = win.document && win.document.documentElement;
+                if (root && typeof root.setAttribute === "function") {
+                    root.setAttribute("data-nf4k-streaming-active", VERSION);
+                    return true;
+                }
+            } catch (_) {}
+            return false;
+        };
+        if (!stampInstallProbe() && win.document && typeof win.document.addEventListener === "function") {
+            win.document.addEventListener("DOMContentLoaded", stampInstallProbe, { once: true });
+        }
+        return;
+    }
     const COMPANION_API_BASE = "http://127.0.0.1:18924";
     const COMPANION_HEADER_NAME = "X-Netflix-4K-Companion";
     const COMPANION_HEADER_VALUE = "v3";

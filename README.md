@@ -40,11 +40,11 @@ Watching Netflix 4K on **Windows 10 or Windows 11** in Microsoft Edge (or the Ne
 
 ## 30 秒快速上手（免装 Python 绿色版 · Win10 / Win11 通用）
 
-**安装前确认一次即可**：Microsoft Store 已安装「HEVC 视频扩展」（需要全景声可装 Dolby Access）；Edge 开启硬件加速，装好 **Tampermonkey（篡改猴）** 扩展（Windows 10 用户请在 `edge://flags/#edge-playready-drm-win10` 设为 `Enabled`；Windows 11 默认已开启，搜不到该项直接跳过即可）。
+**安装前确认一次即可**：Microsoft Store 已安装「HEVC 视频扩展」（需要全景声可装 Dolby Access）；浏览器装好 **Tampermonkey（篡改猴）** 扩展——**注意：新版 Chrome / Edge 装好篡改猴后，务必在扩展管理页（`chrome://extensions` 或 `edge://extensions`）打开右上角「开发者模式」，并点进篡改猴「详情」开启「允许运行用户脚本」开关，否则脚本即使显示已安装也不会生效**（Windows 10 用户另请在 Edge 打开 `edge://flags/#edge-playready-drm-win10` 设为 `Enabled`；Windows 11 默认已开启，搜不到直接跳过）。
 
 1. 前往 [**Releases 页面**](https://github.com/HarryPD168/Netflix-4K-HDR-Fix/releases/latest) 下载 **`Netflix-4K-HDR-Fix-v4.1-Portable-Win10-x64.zip`**，解压到电脑任意固定位置。
 2. 双击运行文件夹里的 **`一键安装部署_Install.cmd`**（会自动启动后台守护与右下角托盘图标，并按提示停用冲突的虚拟显示器）。
-3. 安装向导会列出本机已安装的浏览器，**按序号选择你想安装的那个浏览器**（默认回车打开 **Edge**，也可单选 **Chrome / Firefox**，不会一次性全弹出来），在打开的本地可视化安装页点击 **「⚡ 安装 / 更新此脚本」** 确认即可。
+3. 安装向导会列出本机已安装的浏览器，**按序号选择你想安装的那个浏览器**（默认回车打开 **Edge**，也可单选 **Chrome / Firefox**），在打开的本地可视化安装页点击 **「⚡ 安装 / 更新此脚本」**；安装页自带实时自检，卡片显示绿色 **「🟢 已真正运行生效」** 就代表权限和脚本都已配置到位。
 
 > **如果你电脑上已经装了 Python 3.10+**：也可以直接 `git clone` 本仓库，双击 `Netflix_4K_控制中心.cmd`，按菜单依次输入 `4`（启动后台与自启）、`1`（停用虚拟显示器，如无虚拟屏可跳过）、`7`（安装双脚本）即可。
 
@@ -67,6 +67,9 @@ Watching Netflix 4K on **Windows 10 or Windows 11** in Microsoft Edge (or the Ne
 ---
 
 ## 常见问题（FAQ）
+
+**Q：脚本明明安装成功了，为什么打开视频网页却完全没效果（右上角没有按钮）？**  
+A：这是新版 Chrome / Edge 最常见的问题——浏览器默认关闭了扩展运行用户脚本的权限。请在浏览器地址栏打开 `chrome://extensions`（Edge 打开 `edge://extensions`），先开启右上角的 **「开发者模式」**，再点进 **篡改猴（Tampermonkey）「详情」**，往下滑找到并打开 **「允许运行用户脚本」** 开关（同时确认篡改猴面板「已安装脚本」里的开关是开启状态）。开好后访问 `http://127.0.0.1:18924/install` 即可看到绿色的 **「🟢 已真正运行生效」** 实测标识，再刷新一次视频网页就有了。
 
 **Q：电脑装了 UU 远程、Parsec 或安卓模拟器的虚拟显示器，会影响 Netflix 4K 吗？**  
 A：会。只要系统里挂着虚拟显示驱动，Windows 的 PlayReady 硬件 DRM 就会拒绝输出 4K。在 `Netflix_4K_控制中心.cmd` 里选 **`1`**（或在托盘菜单点「切换观影模式」）即可一键停用虚拟显卡，需要时选 **`2`** 随时恢复。普通物理屏幕的 UU 远程桌面控制不受停用虚拟显卡影响，平时依然可以正常远控。
@@ -107,8 +110,8 @@ A：
 | `一键安装部署_Install.cmd` | 便携包解压后的一键初始化与脚本安装向导（由打包脚本生成）。 |
 | `netflix_4k_ctl.py` | 8 项环境体检（`--doctor`）、状态查询（`--status`）、计划任务注册与油猴脚本安装引导。 |
 | `netflix_win10_dcomp_companion.py` | 后台守护进程：动态 PE64 扫描、网页渲染进程补丁、系统托盘、`127.0.0.1:18924` 接口与本地 MKV/MP4 HDR 头解析。 |
-| `Netflix_Win10_4K_HDR_Fix.user.js` | Netflix 前端脚本（`v3.1.1`）：4K HDR10 / Atmos 轨道协商、HDCP 2.2 切屏等待屏障、瞬态 `E100` 自愈与右上角鼠标胶囊。 |
-| `Streaming_HDR_Assistant.user.js` | 跨平台脚本（`v1.1.1`）：适配 Edge / Chrome / Firefox 下 YouTube、Bilibili、腾讯视频网页版与夸克网盘网页版的 HDR 识别与租约联动。 |
+| `Netflix_Win10_4K_HDR_Fix.user.js` | Netflix 前端脚本（`v3.1.2`）：4K HDR10 / Atmos 轨道协商、HDCP 2.2 切屏等待屏障、瞬态 `E100` 自愈与右上角鼠标胶囊。 |
+| `Streaming_HDR_Assistant.user.js` | 跨平台脚本（`v1.1.2`）：适配 Edge / Chrome / Firefox 下 YouTube、Bilibili、腾讯视频网页版与夸克网盘网页版的 HDR 识别与租约联动。 |
 | `toggle_virtual_displays.py` | 虚拟显示适配器识别与开关，内置 `PCI\*` 物理显卡保护锁，绝不误碰真实显卡。 |
 | `tools/build_portable_release.py` | 自动下载官方签名 `python-embed-amd64` 构建免装 Python 绿色版 `.zip` 与 `.sha256`。 |
 | `tests/run_regression_suite.py` | 离线回归与性能测试套件（共 13 项检查，耗时约 3 秒，测试过程零切屏黑屏）。 |
